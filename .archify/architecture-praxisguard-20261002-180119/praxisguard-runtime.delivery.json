@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "2f0e8184-8bdd-4139-8c69-1f3c204180cb",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "C:\\Users\\Gandharva\\Desktop\\Mumbai Hacks 25\\PraxisGuard\\.archify\\architecture-praxisguard-20261002-180119\\candidate.json",
+  "output": "C:\\Users\\Gandharva\\Desktop\\Mumbai Hacks 25\\PraxisGuard\\.archify\\architecture-praxisguard-20261002-180119\\praxisguard-runtime.html",
+  "specification": {
+    "sha256": "462c01e86d85eb3287d8d53853ae647853717ce97afba90a8e1bfd6a7c1063e9",
+    "bytes": 8076
+  },
+  "artifact": {
+    "sha256": "a5db1b843ffa397b2ea78f6ee42deaca5acd1dc6ca85325e3b8f825e8adf2dba",
+    "bytes": 783224
+  }
+}

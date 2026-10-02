@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "PraxisGuard Runtime Architecture",
+    "subtitle": "Source-grounded overview of the local dashboard, API, sensor paths, analysis, agents, and external dependencies",
+    "output": ".archify/architecture-praxisguard-20261002-180119/praxisguard-runtime.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/G-JARVIS/PraxisGuard.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "8d8a09d34dce957fe929bf61a0d4386ccca41c71"
+    }
+  },
+  "components": [
+    {
+      "id": "operator",
+      "type": "external",
+      "label": "Operator",
+      "sublabel": "Browser using Streamlit UI",
+      "pos": [40, 280],
+      "size": [150, 70],
+      "sources": [{ "path": "dashboard.py", "line": 25, "end_line": 37 }]
+    },
+    {
+      "id": "dev_runner",
+      "type": "backend",
+      "label": "Dev Runner",
+      "sublabel": "Spawns simulator, API, and UI",
+      "pos": [40, 90],
+      "size": [180, 70],
+      "sources": [{ "path": "dev_runner.py", "line": 35, "end_line": 45 }]
+    },
+    {
+      "id": "dashboard",
+      "type": "frontend",
+      "label": "Streamlit Dashboard",
+      "sublabel": "dashboard.py; localhost API calls",
+      "pos": [270, 280],
+      "size": [190, 78],
+      "sources": [{ "path": "dashboard.py", "line": 39, "end_line": 60 }, { "path": "dashboard.py", "line": 91, "end_line": 152 }]
+    },
+    {
+      "id": "api",
+      "type": "backend",
+      "label": "FastAPI API",
+      "sublabel": "uvicorn :8000; data and workflow endpoints",
+      "pos": [540, 280],
+      "size": [205, 82],
+      "sources": [{ "path": "api.py", "line": 36, "end_line": 80 }, { "path": "hackathon_core/run_api.py", "line": 10, "end_line": 15 }]
+    },
+    {
+      "id": "sensor_sim",
+      "type": "backend",
+      "label": "Sensor Simulator",
+      "sublabel": "numpy readings every 5 seconds",
+      "pos": [270, 90],
+      "size": [190, 70],
+      "sources": [{ "path": "simulate_live_server.py", "line": 14, "end_line": 33 }, { "path": "dev_runner.py", "line": 38, "end_line": 42 }]
+    },
+    {
+      "id": "csv_stream",
+      "type": "database",
+      "label": "CSV Sensor Stream",
+      "sublabel": "live_sensor_stream.csv; local file",
+      "pos": [540, 90],
+      "size": [205, 70],
+      "sources": [{ "path": "pdm.py", "line": 22, "end_line": 45 }, { "path": "dashboard.py", "line": 107, "end_line": 115 }]
+    },
+    {
+      "id": "predictive",
+      "type": "backend",
+      "label": "PoF Estimator",
+      "sublabel": "weighted vibration/temperature heuristic",
+      "pos": [540, 440],
+      "size": [205, 76],
+      "sources": [{ "path": "pdm.py", "line": 10, "end_line": 45 }, { "path": "api.py", "line": 72, "end_line": 80 }]
+    },
+    {
+      "id": "agents",
+      "type": "backend",
+      "label": "CrewAI Agent Flow",
+      "sublabel": "sensor analyst -> logistics log action",
+      "pos": [800, 280],
+      "size": [210, 82],
+      "sources": [{ "path": "agents.py", "line": 117, "end_line": 143 }, { "path": "api.py", "line": 38, "end_line": 41 }]
+    },
+    {
+      "id": "django_data",
+      "type": "backend",
+      "label": "Django ORM / core_db",
+      "sublabel": "SensorReading and AgentLog models",
+      "pos": [1040, 280],
+      "size": [210, 82],
+      "sources": [{ "path": "hackathon_core/core_db/models.py", "line": 3, "end_line": 26 }, { "path": "api.py", "line": 91, "end_line": 264 }]
+    },
+    {
+      "id": "postgres",
+      "type": "database",
+      "label": "PostgreSQL / NeonDB",
+      "sublabel": "remote database; SSL required",
+      "pos": [1420, 280],
+      "size": [205, 78],
+      "sources": [{ "path": "hackathon_core/hackathon_core/settings.py", "line": 76, "end_line": 91 }, { "path": "hackathon_core/core_db/models.py", "line": 3, "end_line": 26 }]
+    },
+    {
+      "id": "n8n",
+      "type": "external",
+      "label": "n8n Webhook / Workflow",
+      "sublabel": "optional N8N_WEBHOOK_URL integration",
+      "pos": [1040, 90],
+      "size": [210, 76],
+      "sources": [{ "path": "api.py", "line": 48, "end_line": 70 }, { "path": "api.py", "line": 289, "end_line": 346 }]
+    },
+    {
+      "id": "gemini",
+      "type": "external",
+      "label": "Google Gemini LLM",
+      "sublabel": "optional; only when package and key exist",
+      "pos": [1280, 90],
+      "size": [205, 76],
+      "sources": [{ "path": "agents.py", "line": 85, "end_line": 113 }, { "path": "requirements.txt", "line": 8, "end_line": 12 }]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Local development runtime",
+      "wraps": ["dev_runner", "dashboard", "api", "sensor_sim", "csv_stream", "predictive", "agents", "django_data"]
+    },
+    {
+      "kind": "security-group",
+      "label": "External / optional dependencies",
+      "wraps": ["postgres", "n8n", "gemini"]
+    }
+  ],
+  "connections": [
+    { "id": "operator-dashboard", "from": "operator", "to": "dashboard", "label": "UI", "variant": "emphasis" },
+    { "id": "runner-dashboard", "from": "dev_runner", "to": "dashboard", "label": "starts Streamlit", "variant": "dashed", "fromSide": "bottom", "toSide": "top" },
+    { "id": "runner-api", "from": "dev_runner", "to": "api", "label": "starts uvicorn", "variant": "dashed" },
+    { "id": "runner-simulator", "from": "dev_runner", "to": "sensor_sim", "label": "start", "variant": "dashed", "fromSide": "right", "toSide": "left" },
+    { "id": "dashboard-api", "from": "dashboard", "to": "api", "label": "HTTP localhost:8000", "variant": "emphasis" },
+    { "id": "dashboard-django", "from": "dashboard", "to": "django_data", "label": "Django ORM reads" },
+    { "id": "dashboard-csv", "from": "dashboard", "to": "csv_stream", "label": "critical demo append", "variant": "dashed" },
+    { "id": "simulator-django", "from": "sensor_sim", "to": "django_data", "label": "SensorReading.create" },
+    { "id": "api-predictive", "from": "api", "to": "predictive", "label": "compute PoF" },
+    { "id": "predictive-csv", "from": "predictive", "to": "csv_stream", "label": "read recent window" },
+    { "id": "api-agents", "from": "api", "to": "agents", "label": "background kickoff", "variant": "emphasis" },
+    { "id": "agents-csv", "from": "agents", "to": "csv_stream", "label": "read latest CSV" },
+    { "id": "agents-django", "from": "agents", "to": "django_data", "label": "save AgentLog", "variant": "emphasis", "labelDy": 46 },
+    { "id": "django-postgres", "from": "django_data", "to": "postgres", "label": "SSL SQL", "variant": "security" },
+    { "id": "api-n8n", "from": "api", "to": "n8n", "label": "POST webhook when configured", "variant": "dashed" },
+    { "id": "n8n-api", "from": "n8n", "to": "api", "label": "workflow calls API tools", "variant": "dashed" },
+    { "id": "agents-gemini", "from": "agents", "to": "gemini", "label": "LLM calls if key/package available", "variant": "dashed" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Verified runtime", "items": ["dev_runner.py launches simulator, uvicorn API, and Streamlit concurrently", "FastAPI exposes sensor, PoF, agent, and workflow endpoints", "Django models persist SensorReading and AgentLog records"] },
+    { "dot": "amber", "title": "Data paths", "items": ["The simulator writes SensorReading rows to PostgreSQL through Django ORM", "The agent and PoF helper independently read live_sensor_stream.csv", "The dashboard reads the database and can append a demo row to the CSV"] },
+    { "dot": "rose", "title": "Trust and uncertainty", "items": ["No API authentication or production ingress is evidenced; FastAPI is started on 0.0.0.0 in dev_runner.py", "n8n is conditional on N8N_WEBHOOK_URL; Gemini is conditional on package availability and GOOGLE_API_KEY", "Inventory, hospital network, and maintenance schedule endpoints return simulated in-memory data; no external service is verified"] }
+  ]
+}
