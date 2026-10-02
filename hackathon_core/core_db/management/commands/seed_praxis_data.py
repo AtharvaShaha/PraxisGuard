@@ -17,6 +17,7 @@ from core_db.models import (
     PartOrder,
     SparePartInventory,
     TechnicianSchedule,
+    SensorReading,
 )
 
 HOSPITALS: List[Dict[str, Any]] = [
@@ -110,6 +111,20 @@ class Command(BaseCommand):
                                   "slot_end": start + timedelta(hours=2)},
                     )
                     created += int(new)
+
+        # Keep the primary demo machine usable before the live simulator starts.
+        SensorReading.objects.filter(machine_id="VENT-ICU-01").delete()
+        for offset in range(12):
+            SensorReading.objects.create(
+                machine_id="VENT-ICU-01",
+                machine_model="VentPro-V500",
+                ward_id="ICU-A",
+                vibration_mm_s=6.2 + offset * 0.08,
+                temperature_c=70.0 + offset * 0.4,
+                pressure_kpa=4.2 + offset * 0.05,
+                error_code="E-BLOWER-STALL" if offset >= 9 else "",
+                timestamp=timezone.now() - timedelta(minutes=11 - offset),
+            )
 
         self.stdout.write(self.style.SUCCESS(
             f"Seeded {len(HOSPITALS)} hospitals, {len(EQUIPMENT)} machines, {len(PARTS)} parts, "

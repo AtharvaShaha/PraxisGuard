@@ -1,7 +1,7 @@
 import os
 import sys
 import django
-import numpy as np
+import random
 import time
 
 # Setup Django settings - add hackathon_core to path
@@ -15,20 +15,23 @@ def simulate():
     print("LIVE DATA STREAMING... (Ctrl+C to stop)")
     print("Generating HIGH vibration/temperature values to trigger alerts!")
     count = 0
+    random.seed(42)
     while True:
-        # Always generate HIGH values to trigger failure detection
-        # Vibration: 85 +/- 10 (threshold in n8n is 40-60)
-        # Temperature: 95 +/- 5 (threshold in n8n is 70-90)
-        vib = np.random.normal(85, 10)
-        temp = np.random.normal(95, 5)
+        vib = random.uniform(6.0, 8.5)
+        temp = random.uniform(68.0, 82.0)
+        pressure = random.uniform(4.0, 5.8)
         
         # Save to database
         SensorReading.objects.create(
-            machine_id='MAC-101',
-            vibration=vib,
-            temperature=temp
+            machine_id='VENT-ICU-01',
+            machine_model='VentPro-V500',
+            ward_id='ICU-A',
+            vibration_mm_s=vib,
+            temperature_c=temp,
+            pressure_kpa=pressure,
+            error_code='E-BLOWER-STALL' if count % 5 == 4 else '',
         )
-        print(f"[HIGH ALERT] Reading: Vib={vib:.1f}, Temp={temp:.1f} - Saved to DB")
+        print(f"Reading: Vib={vib:.1f}, Temp={temp:.1f}, Pressure={pressure:.1f} - Saved to DB")
         count += 1
         time.sleep(5)
 
