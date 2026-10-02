@@ -6,3 +6,4 @@ numpy>=1.25
 streamlit>=1.25
 python-dotenv>=1.0
 requests>=2.0
+streamlit-autorefresh>=1.0.1
