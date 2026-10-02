@@ -18,3 +18,5 @@ google-auth>=2.0
 google-api-python-client>=2.0
 requests>=2.0
 streamlit-autorefresh>=1.0.1
+plotly>=5.18
+pydeck>=0.8.0

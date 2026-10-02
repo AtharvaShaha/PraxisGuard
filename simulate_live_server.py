@@ -5,7 +5,6 @@ import csv
 import random
 import time
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 # Setup Django settings - add hackathon_core to path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hackathon_core'))
@@ -26,21 +25,27 @@ def append_csv(vibration: float, temperature: float, pressure: float, error_code
             reader = csv.DictReader(existing)
             if reader.fieldnames != CSV_FIELDS:
                 legacy_rows = list(reader)
-                with NamedTemporaryFile("w", newline="", dir=CSV_PATH.parent, delete=False) as migrated:
-                    writer = csv.DictWriter(migrated, fieldnames=CSV_FIELDS)
-                    writer.writeheader()
-                    for legacy in legacy_rows:
-                        writer.writerow({
-                            "timestamp": legacy.get("timestamp", ""),
-                            "machine_id": legacy.get("machine_id", ""),
-                            "machine_model": legacy.get("machine_model", ""),
-                            "ward_id": legacy.get("ward_id", ""),
-                            "vibration_mm_s": legacy.get("vibration_mm_s", legacy.get("vibration", 0)),
-                            "temperature_c": legacy.get("temperature_c", legacy.get("temperature", 0)),
-                            "pressure_kpa": legacy.get("pressure_kpa", legacy.get("pressure", 0)),
-                            "error_code": legacy.get("error_code", ""),
-                        })
-                Path(migrated.name).replace(CSV_PATH)
+                migrated_rows = [{
+                    "timestamp": legacy.get("timestamp", ""),
+                    "machine_id": legacy.get("machine_id", ""),
+                    "machine_model": legacy.get("machine_model", ""),
+                    "ward_id": legacy.get("ward_id", ""),
+                    "vibration_mm_s": legacy.get("vibration_mm_s", legacy.get("vibration", 0)),
+                    "temperature_c": legacy.get("temperature_c", legacy.get("temperature", 0)),
+                    "pressure_kpa": legacy.get("pressure_kpa", legacy.get("pressure", 0)),
+                    "error_code": legacy.get("error_code", ""),
+                } for legacy in legacy_rows]
+                for attempt in range(5):
+                    try:
+                        with CSV_PATH.open("w", newline="") as migrated:
+                            writer = csv.DictWriter(migrated, fieldnames=CSV_FIELDS)
+                            writer.writeheader()
+                            writer.writerows(migrated_rows)
+                        break
+                    except PermissionError:
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.1)
     with CSV_PATH.open("a", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=CSV_FIELDS)
         if needs_header:
