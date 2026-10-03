@@ -19,7 +19,7 @@ for ambiguous_path in ("", str(ROOT)):
         sys.path.remove(ambiguous_path)
 if "agents" in sys.modules and not hasattr(sys.modules["agents"], "__path__"):
     del sys.modules["agents"]
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "hackathon_core.settings")
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "hackathon_core.hackathon_core.settings")
 import django
 
 django.setup()
@@ -34,7 +34,7 @@ from core_db.models import (  # noqa: E402
     SparePartInventory,
     TechnicianSchedule,
 )
-from agents.crew import run_crew_sync  # noqa: E402
+from hackathon_core.agents.crew import run_crew_sync  # noqa: E402
 
 app = FastAPI(title="PraxisGuard API", version="1.0")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["*"], allow_headers=["*"])

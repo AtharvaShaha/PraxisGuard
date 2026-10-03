@@ -8,7 +8,7 @@
 * **Purpose:** Triggers the CrewAI graph.
 * **Payload:** `{"machine_id": "VENT-ICU-01"}`
 * **Execution:** Must use FastAPI `BackgroundTasks` calling a standard synchronous `def` to avoid Django `SynchronousOnlyOperation` errors[cite: 13, 15].
-* **Returns:** `{"status": "Agent Started"}`[cite: 11]
+* **Returns:** `{"status": "started", "machine_id": "...", "run_id": "..."}`
 
 ### `GET /api/logs`
 * **Purpose:** Polled by Streamlit to feed the Agent Console.

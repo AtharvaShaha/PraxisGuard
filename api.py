@@ -1,11 +1,12 @@
-"""Compatibility entry point. The FastAPI app lives in hackathon_core.run_api."""
-import sys
-from pathlib import Path
+"""Deprecated compatibility entry point for the canonical FastAPI app."""
+import warnings
 
-PROJECT_DIR = Path(__file__).resolve().parent / "hackathon_core"
-if str(PROJECT_DIR) not in sys.path:
-	sys.path.insert(0, str(PROJECT_DIR))
+warnings.warn(
+    "api is deprecated; import app from hackathon_core.run_api instead.",
+    DeprecationWarning,
+    stacklevel=2,
+)
 
-from run_api import app
+from hackathon_core.run_api import app
 
 __all__ = ["app"]

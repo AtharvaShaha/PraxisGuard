@@ -13,8 +13,8 @@ from core_db.models import SensorReading
 print(f"Total sensor readings in DB: {SensorReading.objects.count()}")
 print("\nLast 10 readings (newest first):")
 for r in SensorReading.objects.order_by('-timestamp')[:10]:
-    print(f"  ID={r.id}, machine={r.machine_id}, vib={r.vibration:.4f}, temp={r.temperature:.4f}, ts={r.timestamp}")
+    print(f"  ID={r.id}, machine={r.machine_id}, vib={r.vibration_mm_s:.4f}, temp={r.temperature_c:.4f}, ts={r.timestamp}")
 
 print("\n\nFirst 5 readings (oldest):")
 for r in SensorReading.objects.order_by('timestamp')[:5]:
-    print(f"  ID={r.id}, machine={r.machine_id}, vib={r.vibration:.4f}, temp={r.temperature:.4f}, ts={r.timestamp}")
+    print(f"  ID={r.id}, machine={r.machine_id}, vib={r.vibration_mm_s:.4f}, temp={r.temperature_c:.4f}, ts={r.timestamp}")

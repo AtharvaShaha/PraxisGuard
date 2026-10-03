@@ -623,7 +623,7 @@ def send_charge_nurse_alert(machine_id: str, severity: str, message: str, channe
 
 
 # --------------------------------------------------------------------------- #
-# Per-agent toolkits (import these in agents.py)
+# Per-agent toolkits (import these in hackathon_core.agents.crew)
 # --------------------------------------------------------------------------- #
 SENSOR_TOOLS = [read_sensor_window, calculate_failure_probability]
 LOGISTICS_TOOLS = [check_parts_inventory, order_replacement_part, schedule_certified_technician,

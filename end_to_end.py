@@ -72,7 +72,10 @@ def write_critical_reading(path='live_sensor_stream.csv'):
 
 def call_api():
     try:
-        resp = requests.post('http://127.0.0.1:8000/api/run_agent')
+        resp = requests.post(
+            'http://127.0.0.1:8000/api/run_crew',
+            json={'machine_id': 'MAC-101'},
+        )
         print('API response:', resp.status_code, resp.text)
     except Exception as e:
         print('Failed to call API:', e)

@@ -35,3 +35,18 @@ Validate machine_id (pattern + existence). Sync ORM code must not run on the eve
 ## Quality bar
 Type hints, small modules, docstrings on public functions, tests for new logic (pytest/pytest-django or Django TestCase).
 Log with the logging module. Never log secrets.
+
+## Canonical layout (from docs/AUDIT.md)
+Agents live ONLY in hackathon_core/agents/. API lives ONLY in hackathon_core/run_api.py. Do not create parallel copies.
+Compatibility shims, if any, only re-export and carry a deprecation comment.
+
+## Registry
+NetworkEquipment is the single machine registry. Home fleet = equipment whose node.is_home is true.
+Backup candidates = equipment at non-home nodes. Never reserve or dispatch a home-fleet machine as a backup.
+
+## Consequential actions
+State-changing domain functions require an ApprovalContext (an APPROVED ProposedAction). Agent tools may only propose.
+Roles: viewer (read), operator (run assessments, propose, manage tickets), approver (approve/reject actions).
+
+## Secrets
+Never read, print, or commit values from .env. Refer to variables by name only.
