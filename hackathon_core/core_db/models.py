@@ -319,11 +319,31 @@ class MaintenanceTicket(models.Model):
     patient_window_start = models.DateTimeField(null=True, blank=True)
     patient_window_end = models.DateTimeField(null=True, blank=True)
     notes = models.TextField(blank=True, default="")
+    reassessment_before_pof = models.FloatField(null=True, blank=True)
+    reassessment_after_pof = models.FloatField(null=True, blank=True)
+    reassessment_possible = models.BooleanField(null=True, blank=True)
+    reassessment_note = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["machine_id"],
+                condition=models.Q(status__in=["OPEN", "IN_PROGRESS"]),
+                name="one_open_ticket_per_machine",
+            )
+        ]
+
+    @property
+    def allowed_next_states(self) -> list[str]:
+        return {
+            self.Status.OPEN: [self.Status.IN_PROGRESS, self.Status.CANCELLED],
+            self.Status.IN_PROGRESS: [self.Status.RESOLVED, self.Status.CANCELLED],
+            self.Status.RESOLVED: [],
+            self.Status.CANCELLED: [],
+        }[self.status]
 
     def __str__(self) -> str:
         return f"{self.ticket_id} {self.machine_id} [{self.status}]"

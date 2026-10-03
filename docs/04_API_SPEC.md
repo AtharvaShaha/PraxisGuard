@@ -17,3 +17,12 @@
 
 ### `GET /api/telemetry/{machine_id}`
 * **Purpose:** Fetches the latest sliding window of IoT data for visualization.
+
+### Maintenance tickets
+* `POST /api/maintenance` creates or returns the existing open ticket for an active
+  registered machine.
+* `GET /api/maintenance` and `GET /api/maintenance/{ticket_id}` include
+  `allowed_next_states` and reassessment details.
+* `POST /api/maintenance/{ticket_id}/transition` applies the server-side lifecycle:
+  `OPEN -> IN_PROGRESS -> RESOLVED`, with `CANCELLED` allowed from `OPEN` or
+  `IN_PROGRESS`. Resolving with unavailable telemetry requires `operator_note`.

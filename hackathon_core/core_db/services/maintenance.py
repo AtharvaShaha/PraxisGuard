@@ -1,7 +1,6 @@
 """Maintenance, inventory, ordering, and technician domain operations."""
 
 import json
-import uuid
 from datetime import timedelta
 from typing import Any
 
@@ -13,6 +12,7 @@ from agents import mock_services as ext
 
 from .errors import Conflict, NotFound, ValidationFailed
 from .approval import ApprovalContext, require_active_context
+from .tickets import create_ticket
 
 URGENCY_SLA_HOURS = {"ROUTINE": 48, "URGENT": 24, "CRITICAL": 6}
 
@@ -24,10 +24,7 @@ def _model(machine_id: str) -> str:
 
 
 def _ticket(machine_id: str) -> MaintenanceTicket:
-    current = MaintenanceTicket.objects.filter(machine_id=machine_id, status__in=["OPEN", "IN_PROGRESS"]).first()
-    if current:
-        return current
-    return MaintenanceTicket.objects.create(ticket_id=f"MT-{uuid.uuid4().hex[:8].upper()}", machine_id=machine_id)
+    return create_ticket(machine_id, actor="system", reason="Maintenance action requested")
 
 
 def check_parts_inventory(machine_model: str, part_sku: str) -> dict[str, Any]:
@@ -109,10 +106,8 @@ def negotiate_patient_slot(ward_id: str, bed_id: str, machine_id: str = "",
 
 
 def list_tickets(machine_id: str = "", limit: int = 100) -> list[MaintenanceTicket]:
-    query = MaintenanceTicket.objects.select_related("technician_slot", "part_order").order_by("-created_at")
-    if machine_id:
-        query = query.filter(machine_id=machine_id.strip())
-    return list(query[:limit])
+    from .tickets import list_tickets as lifecycle_list_tickets
+    return lifecycle_list_tickets(machine_id, limit)
 
 
 def list_parts(machine_model: str = "", limit: int = 100) -> list[SparePartInventory]:

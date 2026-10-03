@@ -37,7 +37,8 @@ from core_db.models import (  # noqa: E402
     TechnicianSchedule,
 )
 from core_db.services import audit, maintenance, network, registry, telemetry as telemetry_service  # noqa: E402
-from core_db.services.errors import Conflict, NotFound  # noqa: E402
+from core_db.services.errors import Conflict, NotFound, ValidationFailed  # noqa: E402
+from core_db.services.tickets import create_ticket, get_ticket, ticket_payload, transition_ticket  # noqa: E402
 from core_db.services.runs import create_run  # noqa: E402
 from agents.crew import execute_agent_run  # noqa: E402
 
@@ -54,6 +55,21 @@ app.add_middleware(
 class CrewRequest(BaseModel):
     machine_id: str = "VENT-ICU-01"
     mode: str = "deterministic"
+
+
+class TicketCreateRequest(BaseModel):
+    machine_id: str
+    actor: str = "operator"
+    reason: str = ""
+    severity: str = "WARNING"
+    pof: float = 0.0
+
+
+class TicketTransitionRequest(BaseModel):
+    status: str
+    actor: str = "operator"
+    reason: str = ""
+    operator_note: str = ""
 
 
 def _log_payload(row: AgentLog) -> dict[str, Any]:
@@ -110,12 +126,45 @@ def network() -> list[dict[str, Any]]:
 
 @app.get("/api/maintenance")
 def maintenance(machine_id: Optional[str] = None, limit: int = Query(default=100, ge=1, le=500)) -> list[dict[str, Any]]:
-    return [{"ticket_id": ticket.ticket_id, "machine_id": ticket.machine_id, "severity": ticket.severity,
-             "pof": ticket.pof, "status": ticket.status, "ward_id": ticket.ward_id,
-             "notes": ticket.notes, "created_at": ticket.created_at.isoformat(),
-             "technician": ticket.technician_slot.technician_name if ticket.technician_slot else None,
-             "part_order": ticket.part_order.order_id if ticket.part_order else None}
-            for ticket in maintenance.list_tickets(machine_id or "", limit)]
+    return [ticket_payload(ticket) for ticket in maintenance.list_tickets(machine_id or "", limit)]
+
+
+@app.post("/api/maintenance", status_code=201)
+def create_maintenance_ticket(request: TicketCreateRequest) -> dict[str, Any]:
+    try:
+        ticket = create_ticket(
+            request.machine_id, actor=request.actor, reason=request.reason,
+            severity=request.severity, pof=request.pof,
+        )
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except (Conflict, ValidationFailed) as exc:
+        raise HTTPException(status_code=409 if isinstance(exc, Conflict) else 422, detail=str(exc))
+    return {"ok": True, "data": ticket_payload(ticket)}
+
+
+@app.get("/api/maintenance/{ticket_id}")
+def maintenance_ticket(ticket_id: str) -> dict[str, Any]:
+    try:
+        return {"ok": True, "data": ticket_payload(get_ticket(ticket_id))}
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/maintenance/{ticket_id}/transition")
+def transition_maintenance_ticket(ticket_id: str, request: TicketTransitionRequest) -> dict[str, Any]:
+    try:
+        ticket = transition_ticket(
+            ticket_id, request.status, actor=request.actor, reason=request.reason,
+            operator_note=request.operator_note,
+        )
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except Conflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except ValidationFailed as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"ok": True, "data": ticket_payload(ticket)}
 
 
 @app.post("/api/run_crew")

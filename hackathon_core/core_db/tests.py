@@ -151,6 +151,110 @@ class ServiceLayerTests(TestCase):
         self.assertEqual(list_machines(page=1, page_size=1)["total"], 1)
 
 
+class TicketLifecycleTests(TestCase):
+    def setUp(self) -> None:
+        node = HospitalNetworkNode.objects.create(
+            hospital_id="TICKET-HOME", name="Ticket Home", latitude=19.0, longitude=73.0, is_home=True
+        )
+        self.machine = NetworkEquipment.objects.create(
+            node=node, machine_id="TICKET-01", machine_type="ventilator", is_active=True,
+            model_name="VentPro-V500",
+        )
+
+    def test_create_validates_registry_and_dedupes_open_ticket(self) -> None:
+        from core_db.services.tickets import create_ticket
+        first = create_ticket(self.machine.machine_id, actor="operator", reason="alarm")
+        second = create_ticket(self.machine.machine_id, actor="operator", reason="repeat alarm")
+        self.assertEqual(first.pk, second.pk)
+        self.assertEqual(AgentLog.objects.filter(action_type="TICKET_CREATED").count(), 1)
+        with self.assertRaises(NotFound):
+            create_ticket("UNKNOWN")
+        NetworkEquipment.objects.filter(pk=self.machine.pk).update(is_active=False)
+        with self.assertRaises(Conflict):
+            create_ticket(self.machine.machine_id)
+
+    def test_valid_and_invalid_transitions_expose_server_matrix(self) -> None:
+        from core_db.services.tickets import create_ticket, transition_ticket
+        ticket = create_ticket(self.machine.machine_id)
+        self.assertEqual(ticket.allowed_next_states, ["IN_PROGRESS", "CANCELLED"])
+        with self.assertRaises(Conflict):
+            transition_ticket(ticket.ticket_id, "RESOLVED")
+        ticket = transition_ticket(ticket.ticket_id, "IN_PROGRESS", reason="started")
+        self.assertEqual(ticket.allowed_next_states, ["RESOLVED", "CANCELLED"])
+        with self.assertRaises(Conflict):
+            transition_ticket(ticket.ticket_id, "OPEN")
+        ticket = transition_ticket(ticket.ticket_id, "CANCELLED", reason="withdrawn")
+        self.assertEqual(ticket.allowed_next_states, [])
+        with self.assertRaises(Conflict):
+            transition_ticket(ticket.ticket_id, "OPEN")
+        self.assertEqual(AgentLog.objects.filter(action_type="TICKET_TRANSITION").count(), 2)
+
+    def test_resolution_requires_note_without_readings(self) -> None:
+        from core_db.services.tickets import create_ticket, transition_ticket
+        ticket = create_ticket(self.machine.machine_id)
+        ticket = transition_ticket(ticket.ticket_id, "IN_PROGRESS")
+        with self.assertRaises(ValidationFailed):
+            transition_ticket(ticket.ticket_id, "RESOLVED")
+        ticket = transition_ticket(ticket.ticket_id, "RESOLVED", operator_note="No telemetry available")
+        self.assertFalse(ticket.reassessment_possible)
+        self.assertEqual(ticket.reassessment_note, "No telemetry available")
+
+    def test_resolution_records_before_and_after_pof_with_readings(self) -> None:
+        from core_db.services.tickets import create_ticket, transition_ticket
+        ingest_reading(self.machine.machine_id, 1.0, 35.0, 3.0, source="device")
+        ticket = create_ticket(self.machine.machine_id, pof=0.8)
+        ticket = transition_ticket(ticket.ticket_id, "IN_PROGRESS")
+        ticket = transition_ticket(ticket.ticket_id, "RESOLVED", reason="maintenance complete")
+        self.assertTrue(ticket.reassessment_possible)
+        self.assertEqual(ticket.reassessment_before_pof, 0.8)
+        self.assertIsNotNone(ticket.reassessment_after_pof)
+        self.assertEqual(ticket.status, "RESOLVED")
+
+
+@skipUnless(connection.vendor == "postgresql", "Concurrent ticket race test requires PostgreSQL")
+class TicketConcurrencyTests(TransactionTestCase):
+    reset_sequences = True
+
+    def setUp(self) -> None:
+        node = HospitalNetworkNode.objects.create(
+            hospital_id="TICKET-RACE-HOME", name="Ticket Race Home", latitude=19.0, longitude=73.0,
+        )
+        self.machine = NetworkEquipment.objects.create(
+            node=node, machine_id="TICKET-RACE-01", machine_type="ventilator",
+        )
+
+    def test_concurrent_creates_and_transitions_apply_once(self) -> None:
+        from core_db.services.tickets import create_ticket, transition_ticket
+
+        def create() -> str:
+            close_old_connections()
+            try:
+                return create_ticket(self.machine.machine_id, actor="race", reason="race").ticket_id
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            created = list(pool.map(lambda _: create(), range(2)))
+        self.assertEqual(len(set(created)), 1)
+        ticket = transition_ticket(created[0], "IN_PROGRESS")
+
+        def resolve() -> str:
+            close_old_connections()
+            try:
+                transition_ticket(ticket.ticket_id, "RESOLVED", operator_note="race resolution")
+                return "resolved"
+            except Conflict:
+                return "conflict"
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda _: resolve(), range(2)))
+        self.assertEqual(outcomes.count("resolved"), 1)
+        self.assertEqual(outcomes.count("conflict"), 1)
+        self.assertEqual(MaintenanceTicket.objects.get(ticket_id=ticket.ticket_id).status, "RESOLVED")
+
+
 class AgentRunTrackingTests(TestCase):
     def setUp(self) -> None:
         node = HospitalNetworkNode.objects.create(
