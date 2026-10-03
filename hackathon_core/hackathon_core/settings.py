@@ -101,14 +101,14 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 PRAXIS_HOME_HOSPITAL_ID = os.getenv("PRAXIS_HOME_HOSPITAL_ID", "MH-HOME")
 PRAXIS_DEFAULT_MACHINE_MODEL = os.getenv("PRAXIS_DEFAULT_MACHINE_MODEL", "VentPro-V500")
-LIVE_SENSOR_CSV = Path(os.getenv("LIVE_SENSOR_CSV", str(BASE_DIR.parent / "live_sensor_stream.csv")))
+PRAXIS_SIMULATOR_SCENARIOS = os.getenv("PRAXIS_SIMULATOR_SCENARIOS", "")
 _thresholds = os.getenv("PRAXIS_THRESHOLDS", "").strip()
 PRAXIS_THRESHOLDS = json.loads(_thresholds) if _thresholds else {
     "vibration_mm_s": (2.0, 7.1),
     "temperature_c": (40.0, 75.0),
     "pressure_kpa": (2.5, 5.0),
 }
-STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "120"))
+STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "30"))
 PRAXIS_DEMO_MODE = _bool_setting("PRAXIS_DEMO_MODE", True)
 PRAXIS_ALLOW_SELF_APPROVE = _bool_setting("PRAXIS_ALLOW_SELF_APPROVE", False)
 PRAXIS_AUTH_SECRET = os.getenv("PRAXIS_AUTH_SECRET", "")

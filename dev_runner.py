@@ -37,7 +37,8 @@ def main():
     python = sys.executable
 
     commands = [
-        ("SIM", [python, "simulate_live_server.py"], root),
+        ("SIM", [python, "manage.py", "simulate", "--machines", "all",
+                 "--interval", "5", "--duration", "0", "--seed", "42"], root),
         ("API", [python, "-m", "uvicorn", "hackathon_core.run_api:app", "--reload", "--host", "0.0.0.0", "--port", "8000"], root),
         ("UI", [python, "-m", "streamlit", "run", "dashboard.py"], root),
     ]

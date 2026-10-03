@@ -25,3 +25,6 @@
   stops without writes when the home node cannot be resolved.
 * `python manage.py verify_machine_refs` is read-only and reports orphan
   telemetry readings plus counts per machine.
+
+The simulator does not own a CSV. `live_sensor_stream.csv` has no dashboard or
+simulator consumer; ORM telemetry is the single source of truth.

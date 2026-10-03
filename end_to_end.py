@@ -53,21 +53,6 @@ if settings_path and 'hackathon_core' in str(settings_path) and settings_path.ex
 
 django.setup()
 from core_db.models import AgentLog
-import pandas as pd
-
-
-def write_critical_reading(path='live_sensor_stream.csv'):
-    df = pd.DataFrame([{
-        'timestamp': pd.Timestamp.now(),
-        'machine_id': 'MAC-101',
-        'vibration': 85.0,
-        'temperature': 95.0
-    }])
-    # append or create
-    if os.path.exists(path):
-        df.to_csv(path, mode='a', header=False, index=False)
-    else:
-        df.to_csv(path, index=False)
 
 
 def call_api():
@@ -93,8 +78,7 @@ def print_latest_log():
 
 
 def main():
-    write_critical_reading()
-    print('Wrote critical reading, calling API...')
+    print('Calling API with existing database telemetry...')
     call_api()
     print('Waiting 3s for background task...')
     time.sleep(3)

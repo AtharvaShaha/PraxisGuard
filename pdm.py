@@ -1,10 +1,18 @@
-"""Predictive maintenance helper (PoF estimator) for PraxisGuard.
+"""Predictive maintenance helper (PoF estimator) for PraxisGuard."""
 
-This module provides a simple, explainable PoF estimator for the MVP.
-Replace or extend with a trained model later.
-"""
-import pandas as pd
 import os
+import sys
+
+import django
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "hackathon_core"))
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "hackathon_core.settings")
+django.setup()
+
+from core_db.models import SensorReading
 
 
 def compute_pof_from_values(vibration: float, temperature: float, vib_thresh=80.0, temp_thresh=90.0) -> float:
@@ -19,33 +27,26 @@ def compute_pof_from_values(vibration: float, temperature: float, vib_thresh=80.
     return round(float(pof), 3)
 
 
-def compute_pof_for_machine(machine_id: str, csv_path: str = 'live_sensor_stream.csv', window: int = 5,
+def compute_pof_for_machine(machine_id: str, csv_path: str = "", window: int = 5,
                            vib_thresh: float = 80.0, temp_thresh: float = 90.0) -> dict:
-    """Read the last `window` rows for `machine_id` from the CSV and return PoF and metadata.
+    """Read the last `window` database rows for `machine_id` and return PoF and metadata.
 
     Returns a dict: { 'machine_id', 'pof', 'latest', 'window_count' }
     """
-    if not os.path.exists(csv_path):
+    rows = list(SensorReading.objects.filter(machine_id=machine_id).order_by("-timestamp")[:window])
+    if not rows:
         return {'machine_id': machine_id, 'pof': 0.0, 'latest': None, 'window_count': 0}
 
-    df = pd.read_csv(csv_path)
-    if df.empty or 'machine_id' not in df.columns:
-        return {'machine_id': machine_id, 'pof': 0.0, 'latest': None, 'window_count': 0}
-
-    mdf = df[df['machine_id'] == machine_id].tail(window)
-    if mdf.empty:
-        return {'machine_id': machine_id, 'pof': 0.0, 'latest': None, 'window_count': 0}
-
-    latest = mdf.iloc[-1]
-    vib = float(latest.get('vibration', 0.0))
-    temp = float(latest.get('temperature', 0.0))
+    latest = rows[0]
+    vib = float(latest.vibration_mm_s)
+    temp = float(latest.temperature_c)
     pof = compute_pof_from_values(vib, temp, vib_thresh=vib_thresh, temp_thresh=temp_thresh)
 
     return {
         'machine_id': machine_id,
         'pof': pof,
-        'latest': {'timestamp': str(latest.get('timestamp')), 'vibration': vib, 'temperature': temp},
-        'window_count': len(mdf),
+        'latest': {'timestamp': latest.timestamp.isoformat(), 'vibration': vib, 'temperature': temp},
+        'window_count': len(rows),
     }
 
 

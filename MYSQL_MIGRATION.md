@@ -10,8 +10,8 @@ Your PraxisGuard application has been migrated from CSV file storage to MySQL da
   - Indexed for fast queries
   - Registered in Django admin panel
 
-### 2. Simulator Updated (`simulate_live_server.py`)
-- **Before**: Wrote sensor data to `live_sensor_stream.csv`
+### 2. Simulator history
+- The old CSV simulator was replaced by the registry-backed `simulate` management command.
 - **After**: Saves sensor data directly to MySQL database
 - Now shows "Saved to DB" confirmation
 
@@ -89,7 +89,7 @@ This will:
 ## Rollback (if needed)
 
 To go back to CSV storage, you can revert the changes to:
-- `simulate_live_server.py`
+- `manage.py simulate`
 - `dashboard.py`
 
-The CSV backup still exists in `live_sensor_stream.csv` if needed.
+The database is now the sole telemetry owner; no CSV backup is maintained.
