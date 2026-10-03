@@ -34,6 +34,10 @@ class AgentName(models.TextChoices):
 # Telemetry & audit
 # --------------------------------------------------------------------------- #
 class SensorReading(models.Model):
+    class Source(models.TextChoices):
+        SIMULATED = "simulated", "Simulated"
+        DEVICE = "device", "Device"
+
     machine_id = models.CharField(max_length=100, db_index=True)
     machine_model = models.CharField(max_length=100, blank=True, default="")
     ward_id = models.CharField(max_length=50, blank=True, default="")
@@ -41,6 +45,7 @@ class SensorReading(models.Model):
     temperature_c = models.FloatField()
     pressure_kpa = models.FloatField()
     error_code = models.CharField(max_length=32, blank=True, default="")
+    source = models.CharField(max_length=9, choices=Source.choices, default=Source.DEVICE)
     timestamp = models.DateTimeField(default=timezone.now, db_index=True)
 
     class Meta:

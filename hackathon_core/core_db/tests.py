@@ -7,6 +7,9 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase
 
 from core_db.models import HospitalNetworkNode, NetworkEquipment, SensorReading
+from core_db.services.errors import Conflict, NotFound, ValidationFailed
+from core_db.services.registry import list_machines
+from core_db.services.telemetry import connection_status, ingest_reading
 
 
 class RegistryCommandTests(TestCase):
@@ -110,5 +113,31 @@ class RegistrySchemaMigrationTests(TransactionTestCase):
         self._migrate("0005_networkequipment_registry_fields")
         self.assertEqual(NetworkEquipment.objects.count(), 0)
         self.assertTrue(hasattr(NetworkEquipment, "registered_source"))
+
+
+class ServiceLayerTests(TestCase):
+    def setUp(self) -> None:
+        node = HospitalNetworkNode.objects.create(
+            hospital_id="SERVICE-HOME", name="Service Home", latitude=19.0, longitude=73.0, is_home=True
+        )
+        NetworkEquipment.objects.create(
+            node=node, machine_id="SERVICE-01", machine_type="ventilator",
+            category="ventilator", is_active=True,
+        )
+
+    def test_ingest_validates_registry_and_source(self) -> None:
+        reading = ingest_reading("SERVICE-01", 1, 40, 3, source="simulated")
+        self.assertEqual(reading.source, "simulated")
+        self.assertEqual(connection_status("SERVICE-01"), "SIMULATED")
+        with self.assertRaises(ValidationFailed):
+            ingest_reading("SERVICE-01", "bad", 40, 3)
+        with self.assertRaises(NotFound):
+            ingest_reading("UNKNOWN", 1, 40, 3)
+
+    def test_inactive_machine_is_rejected_and_registry_is_paginated(self) -> None:
+        NetworkEquipment.objects.filter(machine_id="SERVICE-01").update(is_active=False)
+        with self.assertRaises(Conflict):
+            ingest_reading("SERVICE-01", 1, 40, 3)
+        self.assertEqual(list_machines(page=1, page_size=1)["total"], 1)
 
 # Create your tests here.

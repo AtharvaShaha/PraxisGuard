@@ -73,7 +73,8 @@ def simulate():
         
         error_code = 'E-BLOWER-STALL' if count % 5 == 4 else ''
         append_csv(vib, temp, pressure, error_code)
-        SensorReading.objects.create(
+        from hackathon_core.core_db.services.telemetry import ingest_reading
+        ingest_reading(
             machine_id='VENT-ICU-01',
             machine_model='VentPro-V500',
             ward_id='ICU-A',
@@ -81,6 +82,7 @@ def simulate():
             temperature_c=temp,
             pressure_kpa=pressure,
             error_code=error_code,
+            source="simulated",
         )
         print(f"Reading: Vib={vib:.1f}, Temp={temp:.1f}, Pressure={pressure:.1f} - Saved to CSV + DB", flush=True)
         count += 1

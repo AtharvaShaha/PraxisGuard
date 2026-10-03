@@ -19,6 +19,7 @@ from core_db.models import (
     TechnicianSchedule,
     SensorReading,
 )
+from core_db.services.telemetry import ingest_reading
 
 HOSPITALS: List[Dict[str, Any]] = [
     {"hospital_id": "MH-HOME", "name": "Metro General Hospital", "city": "Metro", "latitude": 19.0760,
@@ -126,7 +127,7 @@ class Command(BaseCommand):
         # Do not delete existing telemetry: repeated seed runs must preserve history.
         if not SensorReading.objects.filter(machine_id="VENT-ICU-01").exists():
             for offset in range(12):
-                SensorReading.objects.create(
+                ingest_reading(
                     machine_id="VENT-ICU-01",
                     machine_model="VentPro-V500",
                     ward_id="ICU-A",
@@ -134,6 +135,7 @@ class Command(BaseCommand):
                     temperature_c=70.0 + offset * 0.4,
                     pressure_kpa=4.2 + offset * 0.05,
                     error_code="E-BLOWER-STALL" if offset >= 9 else "",
+                    source="simulated",
                     timestamp=timezone.now() - timedelta(minutes=11 - offset),
                 )
 

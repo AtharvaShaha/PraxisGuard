@@ -35,6 +35,8 @@ from core_db.models import (  # noqa: E402
     SparePartInventory,
     TechnicianSchedule,
 )
+from core_db.services import audit, maintenance, network, registry, telemetry as telemetry_service  # noqa: E402
+from core_db.services.errors import NotFound  # noqa: E402
 from hackathon_core.agents.crew import run_crew_sync  # noqa: E402
 
 app = FastAPI(title="PraxisGuard API", version="1.0")
@@ -105,46 +107,30 @@ def root() -> dict[str, str]:
 
 @app.get("/api/machines")
 def machines(machine_type: Optional[str] = None, status: Optional[str] = None) -> list[dict[str, Any]]:
-    query = NetworkEquipment.objects.select_related("node").order_by("machine_id")
-    if machine_type:
-        query = query.filter(machine_type__iexact=machine_type.strip())
-    if status:
-        query = query.filter(status__iexact=status.strip())
-    return [_machine_payload(machine) for machine in query]
+    return registry.list_machines(category=machine_type or "", status=status or "")["results"]
 
 
 @app.get("/api/machines/{machine_id}")
 def machine(machine_id: str) -> dict[str, Any]:
-    record = NetworkEquipment.objects.select_related("node").filter(machine_id=machine_id.strip()).first()
-    if record is None:
+    try:
+        return registry.get_machine(machine_id)
+    except NotFound:
         raise HTTPException(status_code=404, detail=f"Unknown machine '{machine_id}'")
-    return _machine_payload(record)
 
 
 @app.get("/api/network")
 def network() -> list[dict[str, Any]]:
-    nodes = HospitalNetworkNode.objects.prefetch_related("equipment").order_by("hospital_id")
-    return [{
-        "hospital_id": node.hospital_id, "name": node.name, "city": node.city,
-        "latitude": node.latitude, "longitude": node.longitude, "api_status": node.api_status,
-        "is_home": node.is_home,
-        "equipment": [{"machine_id": item.machine_id, "machine_type": item.machine_type,
-                       "model_name": item.model_name, "status": item.status,
-                       "is_certified": item.is_certified} for item in node.equipment.all()],
-    } for node in nodes]
+    return network.topology()
 
 
 @app.get("/api/maintenance")
 def maintenance(machine_id: Optional[str] = None, limit: int = Query(default=100, ge=1, le=500)) -> list[dict[str, Any]]:
-    query = MaintenanceTicket.objects.select_related("technician_slot", "part_order")
-    if machine_id:
-        query = query.filter(machine_id=machine_id.strip())
     return [{"ticket_id": ticket.ticket_id, "machine_id": ticket.machine_id, "severity": ticket.severity,
              "pof": ticket.pof, "status": ticket.status, "ward_id": ticket.ward_id,
              "notes": ticket.notes, "created_at": ticket.created_at.isoformat(),
              "technician": ticket.technician_slot.technician_name if ticket.technician_slot else None,
              "part_order": ticket.part_order.order_id if ticket.part_order else None}
-            for ticket in query.order_by("-created_at")[:limit]]
+            for ticket in maintenance.list_tickets(machine_id or "", limit)]
 
 
 @app.post("/api/run_crew")
@@ -165,15 +151,12 @@ def run_crew(request: CrewRequest, background_tasks: BackgroundTasks) -> dict[st
 
 @app.get("/api/logs")
 def logs(limit: int = Query(default=50, ge=1, le=200), machine_id: Optional[str] = None) -> list[dict[str, Any]]:
-    query = AgentLog.objects.all()
-    if machine_id:
-        query = query.filter(machine_id=machine_id)
-    return [_log_payload(row) for row in query.order_by("-timestamp")[:limit]]
+    return [_log_payload(row) for row in audit.list_agent_logs(limit, machine_id)]
 
 
 @app.get("/api/telemetry/{machine_id}")
 def telemetry(machine_id: str, limit: int = Query(default=100, ge=1, le=2000)) -> list[dict[str, Any]]:
-    rows = list(SensorReading.objects.filter(machine_id=machine_id).order_by("-timestamp")[:limit])
+    rows = telemetry_service.get_readings(machine_id, limit=limit)
     return [{"machine_id": row.machine_id, "machine_model": row.machine_model, "ward_id": row.ward_id,
              "vibration_mm_s": row.vibration_mm_s, "temperature_c": row.temperature_c,
              "pressure_kpa": row.pressure_kpa, "error_code": row.error_code,

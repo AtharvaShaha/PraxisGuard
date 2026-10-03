@@ -27,3 +27,12 @@ cannot be selected or reserved as backup. Backup search and reservation are
 restricted to active, certified, available equipment at non-home affiliated
 nodes. This keeps mutual-aid inventory separate from the machines PraxisGuard
 is protecting.
+
+## Telemetry connection status
+
+`SensorReading.source` is either `device` or `simulated`. `connection_status`
+returns `LIVE` for a recent device reading, `SIMULATED` for a recent simulated
+reading, `STALE` when the newest reading is older than `STALE_AFTER_SECONDS`
+(default 120 seconds), and `UNAVAILABLE` when no reading exists. Ingestion
+through `core_db.services.telemetry.ingest_reading` is the only supported
+write path and rejects unknown or inactive registry machines.
