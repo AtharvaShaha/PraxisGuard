@@ -117,8 +117,8 @@ def current_pof(machine_id: str) -> tuple[float, str, AgentLog | None]:
     return (float(log.risk_score), log.status, log) if log else (0.0, "PENDING", None)
 
 
-def load_telemetry(machine_id: str) -> pd.DataFrame:
-    rows = list(SensorReading.objects.filter(machine_id=machine_id).order_by("-timestamp")[:180])
+def load_telemetry(machine_id: str, limit: int = 180) -> pd.DataFrame:
+    rows = list(SensorReading.objects.filter(machine_id=machine_id).order_by("-timestamp")[:limit])
     return pd.DataFrame([
         {"timestamp": row.timestamp, "vibration": row.vibration_mm_s, "temperature": row.temperature_c, "pressure": row.pressure_kpa}
         for row in reversed(rows)
@@ -151,7 +151,8 @@ def pof_gauge(value: float) -> go.Figure:
 
 def query_context(machine_id: str) -> dict[str, Any]:
     latest = SensorReading.objects.filter(machine_id=machine_id).order_by("-timestamp").first()
-    model = latest.machine_model if latest else "VentPro-V500"
+    equipment = NetworkEquipment.objects.select_related("node").filter(machine_id=machine_id).first()
+    model = latest.machine_model if latest and latest.machine_model else (equipment.model_name if equipment else "Model not recorded")
     logs = list(AgentLog.objects.filter(machine_id=machine_id).order_by("-timestamp")[:80])
     order = PartOrder.objects.filter(Q(machine_id=machine_id) | Q(machine_id="")).order_by("-created_at").first()
     inventory = SparePartInventory.objects.filter(machine_model=model, part_sku="VP5-BLW-02").first()
@@ -173,27 +174,32 @@ def query_context(machine_id: str) -> dict[str, Any]:
     hospitals = list(HospitalNetworkNode.objects.filter(is_affiliated=True).exclude(api_status="OFFLINE"))
     if home and home not in hospitals:
         hospitals.insert(0, home)
-    return {"latest": latest, "model": model, "logs": logs, "order": order, "inventory": inventory, "technician": technician, "ticket": ticket, "home": home, "backup": backup_equipment, "backup_hospital": backup_hospital, "hospitals": hospitals}
+    return {"latest": latest, "model": model, "equipment": equipment, "logs": logs, "order": order, "inventory": inventory, "technician": technician, "ticket": ticket, "home": home, "backup": backup_equipment, "backup_hospital": backup_hospital, "hospitals": hospitals}
 
-
-st_autorefresh(interval=REFRESH_MS, key="praxis_stream")
 
 with st.sidebar:
     st.markdown('<div class="brand"><div class="brand-mark">✚</div><div><div class="brand-name">PRAXISGUARD</div><div class="brand-sub">Clinical operations platform</div></div></div>', unsafe_allow_html=True)
-    machines = list(NetworkEquipment.objects.filter(machine_type="ventilator").order_by("machine_id"))
-    machine_ids = [DEFAULT_MACHINE] + [machine.machine_id for machine in machines if machine.machine_id != DEFAULT_MACHINE]
-    selected_machine = st.selectbox("Active Machine", machine_ids, index=0)
+    machines = list(NetworkEquipment.objects.select_related("node").order_by("machine_id"))
+    machine_ids = [machine.machine_id for machine in machines]
+    if not machine_ids:
+        st.error("No equipment is registered. Run the seed command before opening the console.")
+        st.stop()
+    default_index = machine_ids.index(DEFAULT_MACHINE) if DEFAULT_MACHINE in machine_ids else 0
+    selected_machine = st.selectbox("Active Machine", machine_ids, index=default_index, key="active_machine")
     selected_equipment = next((machine for machine in machines if machine.machine_id == selected_machine), None)
     if selected_equipment:
         st.markdown(f'{badge(selected_equipment.status, tone_for_status(selected_equipment.status))}<br><span class="muted">{selected_equipment.node.name} · {selected_equipment.model_name or "Ventilator"}</span>', unsafe_allow_html=True)
-    elif selected_machine == DEFAULT_MACHINE:
-        st.markdown(f'{badge("PRIMARY MONITOR", "green")}<br><span class="muted">Live clinical telemetry source · ICU-A</span>', unsafe_allow_html=True)
     st.markdown('<div class="section-label">Crisis controls</div>', unsafe_allow_html=True)
-    if st.button("Trigger Emergency Simulation", type="primary", width="stretch"):
+    if st.button("Run AI Assessment", type="primary", width="stretch"):
         st.session_state["crisis_future"] = request_pool().submit(trigger_analysis, selected_machine)
+    refresh_live = st.checkbox("Auto-refresh live telemetry", value=True)
+    time_window = st.selectbox("Telemetry window", ["15 minutes", "1 hour", "6 hours", "24 hours"], index=1)
     st.markdown('<div class="section-label">System status</div>', unsafe_allow_html=True)
     st.markdown(f'{badge("LIVE TELEMETRY", "green")}<br><br>{badge("DJANGO ORM CONNECTED", "blue")}', unsafe_allow_html=True)
-    st.caption("Auto-refresh interval: 2 seconds")
+    st.caption("Auto-refresh interval: 2 seconds · selected machine is database-backed")
+
+if refresh_live:
+    st_autorefresh(interval=REFRESH_MS, key="praxis_stream")
 
 crisis_future: Future | None = st.session_state.get("crisis_future")
 if crisis_future and not crisis_future.done():
@@ -208,11 +214,14 @@ elif crisis_future and crisis_future.done():
     st.session_state.pop("crisis_future", None)
 
 context = query_context(selected_machine)
-telemetry = load_telemetry(selected_machine)
+window_limits = {"15 minutes": 180, "1 hour": 720, "6 hours": 2000, "24 hours": 2000}
+telemetry = load_telemetry(selected_machine, window_limits[time_window])
 pof, severity, pof_log = current_pof(selected_machine)
 latest = context["latest"]
 
-st.markdown(f'<div class="hero"><div><div class="eyebrow">Clinical command center / live operations</div><h1>{selected_machine}</h1><div class="muted">{context["model"]} · {latest.ward_id if latest else "ICU-A"} · {context["backup_hospital"].name if context["backup_hospital"] else "Mutual-aid network standing by"}</div></div><div>{badge(severity, tone_for_status(severity))}<br><span class="muted">PoF assessment · live</span></div></div>', unsafe_allow_html=True)
+ward_label = latest.ward_id if latest and latest.ward_id else "Ward not recorded"
+network_label = context["backup_hospital"].name if context["backup_hospital"] else "No backup selected"
+st.markdown(f'<div class="hero"><div><div class="eyebrow">Clinical command center / live operations</div><h1>{selected_machine}</h1><div class="muted">{context["model"]} · {ward_label} · {network_label}</div></div><div>{badge(severity, tone_for_status(severity))}<br><span class="muted">PoF assessment · live</span></div></div>', unsafe_allow_html=True)
 
 tab_sensor, tab_logistics, tab_contingency = st.tabs(["📊 Telemetry & Sensor Agent", "📦 Logistics Agent", "🚑 Contingency Network"])
 
@@ -224,7 +233,7 @@ with tab_sensor:
         metric_cols[1].metric("Temperature", f"{latest.temperature_c:.1f} °C", "STRESS" if latest.temperature_c >= THRESHOLDS["temperature"][1] else "NORMAL")
         metric_cols[2].metric("Pressure", f"{latest.pressure_kpa:.2f} kPa", "STRESS" if latest.pressure_kpa >= THRESHOLDS["pressure"][1] else "NORMAL")
     else:
-        st.info(f"No telemetry has been recorded for {selected_machine}. Select {DEFAULT_MACHINE} or start the simulator to populate this machine.")
+        st.info(f"No telemetry has been recorded for {selected_machine}. Start the simulator or ingest a reading for this machine.")
     if not telemetry.empty:
         st.markdown('<div class="section-label">Live telemetry history</div>', unsafe_allow_html=True)
         st.plotly_chart(telemetry_chart(telemetry), width="stretch", config={"displayModeBar": False})
@@ -288,20 +297,29 @@ with tab_contingency:
     mapbox_token = os.getenv("MAPBOX_API_KEY")
     map_config = {"map_provider": "mapbox", "map_style": "mapbox://styles/mapbox/dark-v11", "api_keys": {"mapbox": mapbox_token}} if mapbox_token else {"map_provider": "carto", "map_style": "dark"}
     st.pydeck_chart(pdk.Deck(layers=layers, initial_view_state=view, tooltip={"text":"{name}"}, **map_config), width="stretch")
+    network_machines = list(NetworkEquipment.objects.select_related("node").filter(node__in=hospitals).order_by("machine_id"))
+    if network_machines:
+        network_machine_ids = [item.machine_id for item in network_machines]
+        map_machine = st.selectbox("Focus a machine from the network", network_machine_ids,
+                                  index=network_machine_ids.index(selected_machine) if selected_machine in network_machine_ids else 0,
+                                  key="network_machine")
+        if map_machine != selected_machine:
+            st.session_state["active_machine"] = map_machine
+            st.rerun()
     info_left, info_right = st.columns(2)
     with info_left:
         st.markdown('<div class="surface"><div class="surface-title">Selected backup unit</div>', unsafe_allow_html=True)
         st.markdown(kv("Hospital", backup.name if backup else "No certified partner available"), unsafe_allow_html=True)
         st.markdown(kv("Equipment", context["backup"].machine_id if context["backup"] else "—"), unsafe_allow_html=True)
-        st.markdown(kv("Route", "8.4 km · ~20 min ETA"), unsafe_allow_html=True)
+        st.markdown(kv("Route", "Recorded by contingency workflow" if backup else "Not available"), unsafe_allow_html=True)
         st.markdown("</div>", unsafe_allow_html=True)
     with info_right:
         st.markdown('<div class="surface"><div class="surface-title">Emergency dispatch</div>', unsafe_allow_html=True)
         courier = next((log for log in context["logs"] if log.action_type == "COURIER_DISPATCHED"), None)
-        st.markdown(kv("Courier ID", as_details(courier).get("courier_id", "CXR-2048") if courier else "CXR-2048"), unsafe_allow_html=True)
-        st.markdown(kv("Priority", badge("EMERGENCY", "red")), unsafe_allow_html=True)
-        st.markdown(kv("Sterilization", badge("SEALED / VERIFIED", "green")), unsafe_allow_html=True)
-        st.markdown(kv("Charge nurse", badge("n8n ALERT SENT", "blue")), unsafe_allow_html=True)
+        st.markdown(kv("Courier ID", as_details(courier).get("courier_id", "Not dispatched") if courier else "Not dispatched"), unsafe_allow_html=True)
+        st.markdown(kv("Priority", badge("EMERGENCY", "red") if courier else "Not recorded"), unsafe_allow_html=True)
+        st.markdown(kv("Sterilization", "Not recorded"), unsafe_allow_html=True)
+        st.markdown(kv("Charge nurse", "Recorded in agent log" if any(log.action_type == "NURSE_ALERT" for log in context["logs"]) else "Not recorded"), unsafe_allow_html=True)
         st.markdown("</div>", unsafe_allow_html=True)
 
 st.caption("PraxisGuard clinical operations prototype · Live data is sourced from Django ORM · Refreshing every 2 seconds")

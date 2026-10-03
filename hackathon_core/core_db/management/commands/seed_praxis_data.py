@@ -37,6 +37,7 @@ HOSPITALS: List[Dict[str, Any]] = [
 
 # (hospital_id, machine_id, status, is_certified)
 EQUIPMENT: List[Tuple[str, str, str, bool]] = [
+    ("MH-HOME", "VENT-ICU-01", "IN_USE", True),
     ("MH-NORTH", "VENT-N-01", "AVAILABLE", True),
     ("MH-NORTH", "VENT-N-02", "IN_USE", True),
     ("MH-EAST", "VENT-E-01", "AVAILABLE", True),
@@ -113,18 +114,19 @@ class Command(BaseCommand):
                     created += int(new)
 
         # Keep the primary demo machine usable before the live simulator starts.
-        SensorReading.objects.filter(machine_id="VENT-ICU-01").delete()
-        for offset in range(12):
-            SensorReading.objects.create(
-                machine_id="VENT-ICU-01",
-                machine_model="VentPro-V500",
-                ward_id="ICU-A",
-                vibration_mm_s=6.2 + offset * 0.08,
-                temperature_c=70.0 + offset * 0.4,
-                pressure_kpa=4.2 + offset * 0.05,
-                error_code="E-BLOWER-STALL" if offset >= 9 else "",
-                timestamp=timezone.now() - timedelta(minutes=11 - offset),
-            )
+        # Do not delete existing telemetry: repeated seed runs must preserve history.
+        if not SensorReading.objects.filter(machine_id="VENT-ICU-01").exists():
+            for offset in range(12):
+                SensorReading.objects.create(
+                    machine_id="VENT-ICU-01",
+                    machine_model="VentPro-V500",
+                    ward_id="ICU-A",
+                    vibration_mm_s=6.2 + offset * 0.08,
+                    temperature_c=70.0 + offset * 0.4,
+                    pressure_kpa=4.2 + offset * 0.05,
+                    error_code="E-BLOWER-STALL" if offset >= 9 else "",
+                    timestamp=timezone.now() - timedelta(minutes=11 - offset),
+                )
 
         self.stdout.write(self.style.SUCCESS(
             f"Seeded {len(HOSPITALS)} hospitals, {len(EQUIPMENT)} machines, {len(PARTS)} parts, "
