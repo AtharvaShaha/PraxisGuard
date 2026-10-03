@@ -38,6 +38,8 @@ if not SECRET_KEY:
 ALLOWED_HOSTS = _csv_setting("ALLOWED_HOSTS", "localhost,127.0.0.1")
 CSRF_TRUSTED_ORIGINS = _csv_setting("PRAXIS_CORS_ORIGINS")
 PRAXIS_CORS_ORIGINS = CSRF_TRUSTED_ORIGINS
+if "*" in PRAXIS_CORS_ORIGINS:
+    raise ImproperlyConfigured("PRAXIS_CORS_ORIGINS must not contain '*'")
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -111,7 +113,14 @@ PRAXIS_THRESHOLDS = json.loads(_thresholds) if _thresholds else {
 STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "30"))
 PRAXIS_DEMO_MODE = _bool_setting("PRAXIS_DEMO_MODE", True)
 PRAXIS_ALLOW_SELF_APPROVE = _bool_setting("PRAXIS_ALLOW_SELF_APPROVE", False)
-PRAXIS_AUTH_SECRET = os.getenv("PRAXIS_AUTH_SECRET", "")
+PRAXIS_AUTH_SECRET = os.getenv("PRAXIS_AUTH_SECRET", "").strip() or SECRET_KEY
+PRAXIS_AUTH_TOKEN_TTL_SECONDS = int(os.getenv("PRAXIS_AUTH_TOKEN_TTL_SECONDS", "900"))
+PRAXIS_AUTH_DISABLED = _bool_setting("PRAXIS_AUTH_DISABLED", False)
+if PRAXIS_AUTH_DISABLED and not DEBUG:
+    raise ImproperlyConfigured("PRAXIS_AUTH_DISABLED=true is only allowed when DJANGO_DEBUG=true")
+if PRAXIS_AUTH_DISABLED:
+    logger.warning("!!! PRAXIS AUTHENTICATION DISABLED: DEBUG-ONLY DEVELOPMENT MODE !!!")
+PRAXIS_INGEST_KEY = os.getenv("PRAXIS_INGEST_KEY", "").strip()
 PRAXIS_RUN_TIMEOUT_S = int(os.getenv("PRAXIS_RUN_TIMEOUT_S", "120"))
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "")

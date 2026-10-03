@@ -14,6 +14,24 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
+import django
+
+ROOT = Path(__file__).resolve().parent.parent
+CORE = Path(__file__).resolve().parent
+# Keep both the repository root and Django project directory importable when
+# Uvicorn is launched from either directory.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+if str(CORE) not in sys.path:
+    sys.path.insert(0, str(CORE))
+if "hackathon_core" in sys.modules:
+    package = sys.modules["hackathon_core"]
+    package_path = str(CORE / "hackathon_core")
+    if hasattr(package, "__path__") and package_path not in package.__path__:
+        package.__path__.append(package_path)
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "hackathon_core.settings")
+django.setup()
+
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,21 +39,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.base import BaseHTTPMiddleware
 
-ROOT = Path(__file__).resolve().parent.parent
-CORE = Path(__file__).resolve().parent
-if str(CORE) not in sys.path:
-    sys.path.insert(0, str(CORE))
-if str(ROOT) not in sys.path:
-    sys.path.insert(1, str(ROOT))
-for ambiguous_path in ("", str(ROOT)):
-    while ambiguous_path in sys.path:
-        sys.path.remove(ambiguous_path)
 if "agents" in sys.modules and not hasattr(sys.modules["agents"], "__path__"):
     del sys.modules["agents"]
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "hackathon_core.settings")
-import django
-
-django.setup()
 
 from django.conf import settings  # noqa: E402
 from django.core.management import call_command  # noqa: E402
@@ -44,6 +49,7 @@ from django.db.migrations.executor import MigrationExecutor  # noqa: E402
 from django.db.utils import OperationalError  # noqa: E402
 from django.utils import timezone  # noqa: E402
 
+from auth import issue_token, login_user, require_ingest_key, require_role, role_name  # noqa: E402
 from agents.crew import execute_agent_run  # noqa: E402
 from core_db.models import (  # noqa: E402
     AgentLog,
@@ -179,6 +185,20 @@ class TicketTransitionRequest(BaseModel):
     operator_note: str = ""
 
 
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str
+    password: str
+
+
+class ProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action_type: str
+    params: dict[str, Any] = {}
+    machine_id: str = ""
+    run_id: Optional[str] = None
+
+
 def machine_dependency(machine_id: str) -> NetworkEquipment:
     normalized = machine_id.strip().upper()
     if not MACHINE_PATTERN.fullmatch(normalized):
@@ -231,17 +251,30 @@ def _serialize_model(row: Any) -> dict[str, Any]:
     return data
 
 
-@app.get("/")
+@app.post("/api/auth/login")
+def login(request: LoginRequest) -> dict[str, Any]:
+    user = login_user(request.username, request.password)
+    return envelope({"token": issue_token(user), "expires_in": settings.PRAXIS_AUTH_TOKEN_TTL_SECONDS})
+
+
+@app.get("/api/auth/me")
+def me(user=Depends(require_role("viewer"))) -> dict[str, Any]:
+    if user is None:
+        return envelope({"user": None, "role": role_name(user)})
+    return envelope({"user": {"id": user.pk, "username": user.get_username()}, "role": role_name(user)})
+
+
+@app.get("/", dependencies=[Depends(require_role("viewer"))])
 def root() -> dict[str, Any]:
     return envelope({"status": "online", "service": "PraxisGuard API"})
 
 
-@app.get("/api/health")
+@app.get("/api/health", dependencies=[Depends(require_role("viewer"))])
 def health() -> dict[str, Any]:
     return envelope({"status": "ok"})
 
 
-@app.get("/api/ready")
+@app.get("/api/ready", dependencies=[Depends(require_role("viewer"))])
 def ready() -> dict[str, Any]:
     with connection.cursor() as cursor:
         cursor.execute("SELECT 1")
@@ -253,17 +286,17 @@ def ready() -> dict[str, Any]:
     return envelope({"status": "ready", "migrations": "applied", "registry": "non_empty"})
 
 
-@app.get("/api/machines")
+@app.get("/api/machines", dependencies=[Depends(require_role("viewer"))])
 def machines(machine_type: Optional[str] = None, status: Optional[str] = None) -> dict[str, Any]:
     return envelope(registry.list_machines(category=machine_type or "", status=status or ""))
 
 
-@app.get("/api/machines/{machine_id}")
+@app.get("/api/machines/{machine_id}", dependencies=[Depends(require_role("viewer"))])
 def machine(machine_id: str, machine: Machine) -> dict[str, Any]:
     return envelope(registry.get_machine(machine.machine_id))
 
 
-@app.get("/api/machines/{machine_id}/readings")
+@app.get("/api/machines/{machine_id}/readings", dependencies=[Depends(require_role("viewer"))])
 def readings(machine_id: str, machine: Machine, range: str = Query("24h", pattern="^(1h|6h|24h|7d)$"),
              max_points: int = Query(500, ge=1, le=2000)) -> dict[str, Any]:
     rows = telemetry_service.get_readings(machine.machine_id, start=timezone.now() -
@@ -272,7 +305,7 @@ def readings(machine_id: str, machine: Machine, range: str = Query("24h", patter
 
 
 @app.post("/api/ingest/reading", status_code=201)
-def ingest(request: ReadingRequest) -> dict[str, Any]:
+def ingest(request: ReadingRequest, _device=Depends(require_ingest_key)) -> dict[str, Any]:
     machine_dependency(request.machine_id)
     row = telemetry_service.ingest_reading(**request.model_dump())
     return envelope(_reading_payload(row))
@@ -280,25 +313,27 @@ def ingest(request: ReadingRequest) -> dict[str, Any]:
 
 @app.post("/api/machines/{machine_id}/assess", status_code=202)
 def assess(machine_id: str, machine: Machine, background_tasks: BackgroundTasks,
+           user=Depends(require_role("operator")),
            mode: str = Query("deterministic")) -> dict[str, Any]:
     if mode.strip().upper() not in AgentRunMode.values:
         raise ValidationFailed("mode must be llm or deterministic")
-    run = create_run(machine.machine_id, mode)
+    run = create_run(machine.machine_id, mode, requested_by=user.get_username())
     background_tasks.add_task(execute_agent_run, str(run.run_id))
     return envelope(_run_payload(run), {"existing": False})
 
 
 @app.post("/api/run_crew", status_code=202, deprecated=True)
-def run_crew(request: CrewRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
+def run_crew(request: CrewRequest, background_tasks: BackgroundTasks,
+             user=Depends(require_role("operator"))) -> dict[str, Any]:
     machine = machine_dependency(request.machine_id)
     if request.mode.strip().upper() not in AgentRunMode.values:
         raise ValidationFailed("mode must be llm or deterministic")
-    run = create_run(machine.machine_id, request.mode)
+    run = create_run(machine.machine_id, request.mode, requested_by=user.get_username())
     background_tasks.add_task(execute_agent_run, str(run.run_id))
     return envelope(_run_payload(run), {"existing": False})
 
 
-@app.get("/api/runs/{run_id}")
+@app.get("/api/runs/{run_id}", dependencies=[Depends(require_role("viewer"))])
 def run_detail(run_id: str) -> dict[str, Any]:
     try:
         run = AgentRun.objects.prefetch_related("steps").get(run_id=run_id)
@@ -314,7 +349,7 @@ def run_detail(run_id: str) -> dict[str, Any]:
     ]})
 
 
-@app.get("/api/runs/{run_id}/events")
+@app.get("/api/runs/{run_id}/events", dependencies=[Depends(require_role("viewer"))])
 def run_events(run_id: str, after_id: int = Query(0, ge=0)) -> dict[str, Any]:
     if not AgentRun.objects.filter(run_id=run_id).exists():
         raise NotFound("Unknown run")
@@ -326,7 +361,7 @@ def run_events(run_id: str, after_id: int = Query(0, ge=0)) -> dict[str, Any]:
                      for row in events])
 
 
-@app.get("/api/runs")
+@app.get("/api/runs", dependencies=[Depends(require_role("viewer"))])
 def runs(machine_id: Optional[str] = None) -> dict[str, Any]:
     if machine_id:
         machine_dependency(machine_id)
@@ -336,7 +371,7 @@ def runs(machine_id: Optional[str] = None) -> dict[str, Any]:
     return envelope([_run_payload(row) for row in query[:100]])
 
 
-@app.get("/api/actions")
+@app.get("/api/actions", dependencies=[Depends(require_role("viewer"))])
 def actions(status: Optional[str] = None, machine_id: Optional[str] = None) -> dict[str, Any]:
     if machine_id:
         machine_dependency(machine_id)
@@ -348,23 +383,37 @@ def actions(status: Optional[str] = None, machine_id: Optional[str] = None) -> d
     return envelope([_action_payload(row) for row in query[:100]])
 
 
+@app.post("/api/actions", status_code=201)
+def propose(request: ProposalRequest, user=Depends(require_role("operator"))) -> dict[str, Any]:
+    from core_db.services.approval import propose_action
+    run = None
+    if request.run_id:
+        try:
+            run = AgentRun.objects.get(run_id=request.run_id)
+        except (AgentRun.DoesNotExist, ValueError):
+            raise NotFound("Unknown run")
+    return envelope(_action_payload(propose_action(
+        request.action_type, request.params, machine_id=request.machine_id, run=run
+    )))
+
+
 @app.post("/api/actions/{action_id}/approve")
-def approve(action_id: int) -> dict[str, Any]:
+def approve(action_id: int, user=Depends(require_role("approver"))) -> dict[str, Any]:
     try:
-        return envelope(_action_payload(approve_action(action_id, None)))
+        return envelope(_action_payload(approve_action(action_id, user)))
     except ProposedAction.DoesNotExist:
         raise NotFound("Unknown action")
 
 
 @app.post("/api/actions/{action_id}/reject")
-def reject(action_id: int, reason: str = "") -> dict[str, Any]:
+def reject(action_id: int, reason: str = "", user=Depends(require_role("approver"))) -> dict[str, Any]:
     try:
-        return envelope(_action_payload(reject_action(action_id, None, reason)))
+        return envelope(_action_payload(reject_action(action_id, user, reason)))
     except ProposedAction.DoesNotExist:
         raise NotFound("Unknown action")
 
 
-@app.get("/api/tickets")
+@app.get("/api/tickets", dependencies=[Depends(require_role("viewer"))])
 def tickets(machine_id: Optional[str] = None, limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
     if machine_id:
         machine_dependency(machine_id)
@@ -372,96 +421,102 @@ def tickets(machine_id: Optional[str] = None, limit: int = Query(100, ge=1, le=5
 
 
 @app.post("/api/tickets", status_code=201)
-def create_ticket_api(request: TicketCreateRequest) -> dict[str, Any]:
+def create_ticket_api(request: TicketCreateRequest, user=Depends(require_role("operator"))) -> dict[str, Any]:
     machine_dependency(request.machine_id)
-    return envelope(ticket_payload(create_ticket(**request.model_dump())))
+    payload = request.model_dump()
+    payload["actor"] = user.get_username()
+    return envelope(ticket_payload(create_ticket(**payload)))
 
 
-@app.get("/api/tickets/{ticket_id}")
+@app.get("/api/tickets/{ticket_id}", dependencies=[Depends(require_role("viewer"))])
 def ticket(ticket_id: str) -> dict[str, Any]:
     return envelope(ticket_payload(get_ticket(ticket_id)))
 
 
 @app.post("/api/tickets/{ticket_id}/transition")
-def transition(ticket_id: str, request: TicketTransitionRequest) -> dict[str, Any]:
-    return envelope(ticket_payload(transition_ticket(ticket_id, request.status, actor=request.actor,
+def transition(ticket_id: str, request: TicketTransitionRequest,
+               user=Depends(require_role("operator"))) -> dict[str, Any]:
+    return envelope(ticket_payload(transition_ticket(ticket_id, request.status, actor=user.get_username(),
                                                       reason=request.reason, operator_note=request.operator_note)))
 
 
-@app.get("/api/parts")
+@app.get("/api/parts", dependencies=[Depends(require_role("viewer"))])
 def parts(machine_model: str = "", limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
     return envelope([_serialize_model(row) for row in maintenance.list_parts(machine_model, limit)])
 
 
-@app.get("/api/orders")
+@app.get("/api/orders", dependencies=[Depends(require_role("viewer"))])
 def orders(machine_id: str = "", limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
     if machine_id:
         machine_dependency(machine_id)
     return envelope([_serialize_model(row) for row in maintenance.list_orders(machine_id, limit)])
 
 
-@app.get("/api/technicians")
+@app.get("/api/technicians", dependencies=[Depends(require_role("viewer"))])
 def technicians(machine_id: str = "", limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
     if machine_id:
         machine_dependency(machine_id)
     return envelope([_serialize_model(row) for row in maintenance.list_technician_slots(machine_id, limit)])
 
 
-@app.get("/api/network/nodes")
+@app.get("/api/network/nodes", dependencies=[Depends(require_role("viewer"))])
 def network_nodes() -> dict[str, Any]:
     return envelope([_serialize_model(row) for row in HospitalNetworkNode.objects.order_by("hospital_id")])
 
 
-@app.get("/api/network/topology")
+@app.get("/api/network/topology", dependencies=[Depends(require_role("viewer"))])
 def network_topology() -> dict[str, Any]:
     return envelope(network.topology())
 
 
-@app.get("/api/network", deprecated=True)
+@app.get("/api/network", deprecated=True, dependencies=[Depends(require_role("viewer"))])
 def legacy_network() -> dict[str, Any]:
     return network_topology()
 
 
-@app.get("/api/logs")
+@app.get("/api/logs", dependencies=[Depends(require_role("viewer"))])
 def logs(limit: int = Query(50, ge=1, le=200), machine_id: Optional[str] = None) -> dict[str, Any]:
     if machine_id:
         machine_dependency(machine_id)
     return envelope([_log_payload(row) for row in audit.list_agent_logs(limit, machine_id)])
 
 
-@app.get("/api/agent-logs", deprecated=True)
+@app.get("/api/agent-logs", deprecated=True, dependencies=[Depends(require_role("viewer"))])
 def agent_logs(limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
     return logs(limit)
 
 
-@app.get("/api/telemetry/{machine_id}", deprecated=True)
+@app.get("/api/telemetry/{machine_id}", deprecated=True, dependencies=[Depends(require_role("viewer"))])
 def telemetry(machine_id: str, machine: Machine, limit: int = Query(100, ge=1, le=2000)) -> dict[str, Any]:
     rows = telemetry_service.get_readings(machine.machine_id, limit=limit)
     return envelope([_reading_payload(row) for row in rows])
 
 
-@app.get("/api/maintenance", deprecated=True)
+@app.get("/api/maintenance", deprecated=True, dependencies=[Depends(require_role("viewer"))])
 def legacy_maintenance(machine_id: Optional[str] = None, limit: int = Query(100, ge=1, le=500)) -> dict[str, Any]:
     return tickets(machine_id, limit)
 
 
 @app.post("/api/maintenance", status_code=201, deprecated=True)
-def legacy_create_maintenance(request: TicketCreateRequest) -> dict[str, Any]:
-    return create_ticket_api(request)
+def legacy_create_maintenance(request: TicketCreateRequest,
+                              user=Depends(require_role("operator"))) -> dict[str, Any]:
+    return create_ticket_api(request, user)
 
 
-@app.get("/api/maintenance/{ticket_id}", deprecated=True)
+@app.get("/api/maintenance/{ticket_id}", deprecated=True,
+         dependencies=[Depends(require_role("viewer"))])
 def legacy_ticket(ticket_id: str) -> dict[str, Any]:
     return ticket(ticket_id)
 
 
 @app.post("/api/maintenance/{ticket_id}/transition", deprecated=True)
-def legacy_transition(ticket_id: str, request: TicketTransitionRequest) -> dict[str, Any]:
-    return transition(ticket_id, request)
+def legacy_transition(ticket_id: str, request: TicketTransitionRequest,
+                      user=Depends(require_role("operator"))) -> dict[str, Any]:
+    return transition(ticket_id, request, user)
 
 
 @app.post("/api/demo/reset")
-def demo_reset() -> dict[str, Any]:
+def demo_reset(user=Depends(require_role("operator"))) -> dict[str, Any]:
     if not settings.PRAXIS_DEMO_MODE:
         raise HTTPException(status_code=404, detail="Demo mode is disabled")
     call_command("seed_praxis_data", "--reset", verbosity=0)

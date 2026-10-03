@@ -47,7 +47,7 @@ st.markdown("""
 :root { --bg:#0b1220; --surface:#111b2d; --surface-2:#1e293b; --line:#334155; --text:#f8fafc; --muted:#94a3b8; --cyan:#22d3ee; --green:#34d399; --yellow:#fbbf24; --red:#fb7185; }
 * { font-family:'Inter',sans-serif; }
 .stApp { background:linear-gradient(135deg,#0b1220 0%,#0f172a 55%,#111827 100%); color:var(--text); }
-#MainMenu, header, footer { visibility:hidden; height:0; }
+#MainMenu { visibility:hidden; }
 .block-container { max-width:1500px; padding:2rem 3rem 3rem; }
 [data-testid="stSidebar"] { background:rgba(15,23,42,.94); border-right:1px solid var(--line); }
 [data-testid="stSidebar"] .block-container { padding:2rem 1.25rem; }
