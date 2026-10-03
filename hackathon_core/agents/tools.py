@@ -2,6 +2,7 @@
 
 import json
 import logging
+from contextvars import ContextVar
 from datetime import timedelta
 from functools import wraps
 from typing import Any, Callable, TypeVar
@@ -11,6 +12,7 @@ from core_db.models import AgentLog, AgentName, Severity
 from core_db.services import Conflict, DependencyUnavailable, NotFound, ValidationFailed
 from core_db.services import audit, maintenance, network, registry, risk, telemetry
 from core_db.services.errors import ServiceError
+from core_db.services.runs import RunContext
 try:
     from crewai.tools import tool
 except ImportError:
@@ -18,6 +20,24 @@ except ImportError:
 
 logger = logging.getLogger("praxisguard.tools")
 F = TypeVar("F", bound=Callable[..., str])
+_run_context: ContextVar[RunContext | None] = ContextVar("praxis_run_context", default=None)
+
+
+def set_run_context(context: RunContext | None) -> Any:
+    return _run_context.set(context)
+
+
+def reset_run_context(token: Any) -> None:
+    _run_context.reset(token)
+
+
+def record_agent_callback(agent_name: str, task: str, output: Any, event: str) -> None:
+    context = _run_context.get()
+    if not context:
+        return
+    step = context.step(agent_name, task)
+    step.complete(output)
+    _log(agent_name, event, "N/A", "COMPLETED", 0.0, f"{event} callback completed")
 
 
 def _json(payload: Any) -> str:
@@ -27,11 +47,32 @@ def _json(payload: Any) -> str:
 def _safe(fn: F) -> F:
     @wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> str:
+        context = _run_context.get()
+        machine_id = str(kwargs.get("machine_id") or (args[0] if args and isinstance(args[0], str) else "N/A"))
+        step = context.step(
+            getattr(fn, "__name__", "tool"), getattr(fn, "__doc__", "") or "",
+            getattr(fn, "__name__", "tool"), f"args={args!r} kwargs={kwargs!r}",
+        ) if context else None
+        if context:
+            _log("SYSTEM", "TOOL_STARTED", machine_id, "STARTED", 0.0, f"{fn.__name__} started")
         try:
-            return fn(*args, **kwargs)
+            output = fn(*args, **kwargs)
+            if step:
+                step.complete(output)
+            if context:
+                _log("SYSTEM", "TOOL_COMPLETED", machine_id, "COMPLETED", 0.0, f"{fn.__name__} completed")
+            return output
         except (ValidationFailed, NotFound, Conflict, DependencyUnavailable, ValueError) as exc:
+            if step:
+                step.fail(exc)
+            if context:
+                _log("SYSTEM", "TOOL_FAILED", machine_id, "FAILED", 0.0, f"{fn.__name__} failed", {"error": str(exc)})
             return _json({"ok": False, "error": str(exc), "retryable": False})
         except Exception as exc:  # noqa: BLE001
+            if step:
+                step.fail(exc)
+            if context:
+                _log("SYSTEM", "TOOL_FAILED", machine_id, "FAILED", 0.0, f"{fn.__name__} failed", {"error": str(exc)})
             logger.exception("tool %s failed", fn.__name__)
             return _json({"ok": False, "error": f"{type(exc).__name__}: {exc}", "retryable": True})
     return wrapper  # type: ignore[return-value]
@@ -41,7 +82,12 @@ def _log(agent: str, action: str, machine_id: str, status: str, risk_score: floa
          recommendation: str, details: dict[str, Any] | None = None) -> int:
     return AgentLog.objects.create(agent_name=agent, action_type=action, machine_id=machine_id,
                                    status=status, risk_score=risk_score,
-                                   recommendation=recommendation, details=details or {}).pk
+                                   recommendation=recommendation, details=details or {},
+                                   run_id=_run_context.get().run_id if _run_context.get() else None).pk
+
+
+def _propose(action: str, details: dict[str, Any]) -> str:
+    return _json({"ok": True, "proposed_action": action, "simulated": True, **details})
 
 
 @tool("read_sensor_window")
@@ -81,6 +127,9 @@ def check_parts_inventory(machine_model: str, part_sku: str) -> str:
 @_safe
 def order_replacement_part(part_sku: str, supplier_id: str, machine_id: str = "", quantity: int = 1) -> str:
     """Order a replacement part through the maintenance service."""
+    if _run_context.get():
+        return _propose("order_replacement_part", {"part_sku": part_sku, "supplier_id": supplier_id,
+                                                   "machine_id": machine_id, "quantity": quantity})
     return _json(maintenance.order_replacement_part(part_sku, supplier_id, machine_id, quantity))
 
 
@@ -88,6 +137,8 @@ def order_replacement_part(part_sku: str, supplier_id: str, machine_id: str = ""
 @_safe
 def schedule_certified_technician(machine_id: str, urgency_level: str) -> str:
     """Schedule a certified technician."""
+    if _run_context.get():
+        return _propose("schedule_certified_technician", {"machine_id": machine_id, "urgency_level": urgency_level})
     return _json(maintenance.schedule_certified_technician(machine_id, urgency_level))
 
 
@@ -95,6 +146,8 @@ def schedule_certified_technician(machine_id: str, urgency_level: str) -> str:
 @_safe
 def negotiate_patient_slot(ward_id: str, bed_id: str, machine_id: str = "") -> str:
     """Schedule a simulated low-census downtime window."""
+    if _run_context.get():
+        return _propose("negotiate_patient_slot", {"ward_id": ward_id, "bed_id": bed_id, "machine_id": machine_id})
     return _json(maintenance.negotiate_patient_slot(ward_id, bed_id, machine_id))
 
 
@@ -125,6 +178,9 @@ def query_affiliated_hospitals_api(machine_type: str, geo_radius_km: float = 50.
 @_safe
 def reserve_backup_equipment(hospital_id: str, machine_id: str, for_machine_id: str = "") -> str:
     """Reserve available certified backup equipment."""
+    if _run_context.get():
+        return _propose("reserve_backup_equipment", {"hospital_id": hospital_id, "machine_id": machine_id,
+                                                     "for_machine_id": for_machine_id})
     return _json(network.reserve_backup(hospital_id, machine_id, for_machine_id))
 
 
@@ -132,6 +188,8 @@ def reserve_backup_equipment(hospital_id: str, machine_id: str, for_machine_id: 
 @_safe
 def dispatch_medical_courier(origin: str, destination: str, priority: str = "EMERGENCY") -> str:
     """Dispatch a simulated medical courier."""
+    if _run_context.get():
+        return _propose("dispatch_medical_courier", {"origin": origin, "destination": destination, "priority": priority})
     return _json(network.dispatch_courier(origin, destination, priority))
 
 
@@ -139,6 +197,8 @@ def dispatch_medical_courier(origin: str, destination: str, priority: str = "EME
 @_safe
 def schedule_rapid_sterilization_protocol(machine_id: str) -> str:
     """Schedule a simulated sterilization protocol."""
+    if _run_context.get():
+        return _propose("schedule_rapid_sterilization_protocol", {"machine_id": machine_id})
     return _json(network.schedule_sterilization(machine_id))
 
 

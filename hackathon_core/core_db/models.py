@@ -9,6 +9,8 @@ Logistics         : SparePartInventory, PartOrder, TechnicianSchedule, Maintenan
 NOTE: SensorReading below is the *assumed* shape. If your existing model differs,
 keep your field names and only add what is missing (all new fields have defaults).
 """
+import uuid
+
 from django.db import models
 from django.utils import timezone
 
@@ -28,6 +30,19 @@ class AgentName(models.TextChoices):
     LOGISTICS = "LOGISTICS", "Logistics Agent"
     CONTINGENCY = "CONTINGENCY", "Contingency Agent"
     SYSTEM = "SYSTEM", "System"
+
+
+class AgentRunStatus(models.TextChoices):
+    QUEUED = "QUEUED", "Queued"
+    RUNNING = "RUNNING", "Running"
+    COMPLETED = "COMPLETED", "Completed"
+    FAILED = "FAILED", "Failed"
+    TIMED_OUT = "TIMED_OUT", "Timed out"
+
+
+class AgentRunMode(models.TextChoices):
+    LLM = "LLM", "LLM"
+    DETERMINISTIC = "DETERMINISTIC", "Deterministic"
 
 
 # --------------------------------------------------------------------------- #
@@ -72,6 +87,9 @@ class AgentLog(models.Model):
     )
     action_type = models.CharField(max_length=64, blank=True, default="")
     details = models.JSONField(default=dict, blank=True)
+    run = models.ForeignKey(
+        "AgentRun", null=True, blank=True, on_delete=models.PROTECT, related_name="logs"
+    )
 
     class Meta:
         ordering = ["-timestamp"]
@@ -82,6 +100,61 @@ class AgentLog(models.Model):
 
     def __str__(self) -> str:
         return f"[{self.agent_name}] {self.machine_id} - {self.status}"
+
+    def save(self, *args, **kwargs):
+        if self.pk and not self._state.adding:
+            raise RuntimeError("AgentLog is append-only")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise RuntimeError("AgentLog is append-only")
+
+
+class AgentRun(models.Model):
+    run_id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    machine = models.ForeignKey(
+        "NetworkEquipment", to_field="machine_id", db_column="machine_id",
+        on_delete=models.PROTECT, related_name="agent_runs",
+    )
+    status = models.CharField(max_length=12, choices=AgentRunStatus.choices, default=AgentRunStatus.QUEUED)
+    mode = models.CharField(max_length=13, choices=AgentRunMode.choices)
+    started_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    error_code = models.CharField(max_length=64, blank=True, default="")
+    error_message = models.TextField(blank=True, default="")
+    result = models.JSONField(default=dict, blank=True)
+    requested_by = models.CharField(max_length=150, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["machine"],
+                condition=models.Q(status__in=["QUEUED", "RUNNING"]),
+                name="one_active_agent_run_per_machine",
+            )
+        ]
+        ordering = ["-created_at"]
+
+
+class AgentRunStep(models.Model):
+    run = models.ForeignKey(AgentRun, on_delete=models.CASCADE, related_name="steps")
+    sequence = models.PositiveIntegerField()
+    agent_name = models.CharField(max_length=50)
+    task = models.CharField(max_length=200)
+    tool_name = models.CharField(max_length=100, blank=True, default="")
+    status = models.CharField(max_length=20)
+    started_at = models.DateTimeField(default=timezone.now)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    input_summary = models.TextField(blank=True, default="")
+    output_summary = models.TextField(blank=True, default="")
+    error = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ["sequence"]
+        constraints = [
+            models.UniqueConstraint(fields=["run", "sequence"], name="unique_agent_run_step_sequence")
+        ]
 
 
 # --------------------------------------------------------------------------- #

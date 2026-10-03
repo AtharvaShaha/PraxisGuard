@@ -19,7 +19,7 @@ for ambiguous_path in ("", str(ROOT)):
         sys.path.remove(ambiguous_path)
 if "agents" in sys.modules and not hasattr(sys.modules["agents"], "__path__"):
     del sys.modules["agents"]
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "hackathon_core.hackathon_core.settings")
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "hackathon_core.settings")
 import django
 
 django.setup()
@@ -27,6 +27,7 @@ from django.conf import settings  # noqa: E402
 
 from core_db.models import (  # noqa: E402
     AgentLog,
+    AgentRun,
     HospitalNetworkNode,
     MaintenanceTicket,
     NetworkEquipment,
@@ -36,8 +37,9 @@ from core_db.models import (  # noqa: E402
     TechnicianSchedule,
 )
 from core_db.services import audit, maintenance, network, registry, telemetry as telemetry_service  # noqa: E402
-from core_db.services.errors import NotFound  # noqa: E402
-from hackathon_core.agents.crew import run_crew_sync  # noqa: E402
+from core_db.services.errors import Conflict, NotFound  # noqa: E402
+from core_db.services.runs import create_run  # noqa: E402
+from agents.crew import execute_agent_run  # noqa: E402
 
 app = FastAPI(title="PraxisGuard API", version="1.0")
 app.add_middleware(
@@ -51,6 +53,7 @@ app.add_middleware(
 
 class CrewRequest(BaseModel):
     machine_id: str = "VENT-ICU-01"
+    mode: str = "deterministic"
 
 
 def _log_payload(row: AgentLog) -> dict[str, Any]:
@@ -80,24 +83,6 @@ def _machine_payload(machine: NetworkEquipment) -> dict[str, Any]:
         "risk_score": latest_log.risk_score if latest_log else None,
         "risk_status": latest_log.status if latest_log else "PENDING",
     }
-
-
-def _run_and_record(machine_id: str, start_log_id: int) -> None:
-    try:
-        result = run_crew_sync(machine_id)
-        if not result.get("ok"):
-            AgentLog.objects.filter(pk=start_log_id).update(
-                status="FAILED", recommendation="Assessment failed", details=result
-            )
-            return
-        AgentLog.objects.filter(pk=start_log_id).update(
-            status="COMPLETED", recommendation="Assessment workflow completed", details=result
-        )
-    except Exception as exc:  # noqa: BLE001
-        AgentLog.objects.filter(pk=start_log_id).update(
-            status="FAILED", recommendation="Assessment workflow failed",
-            details={"error": f"{type(exc).__name__}: {exc}"},
-        )
 
 
 @app.get("/")
@@ -134,19 +119,43 @@ def maintenance(machine_id: Optional[str] = None, limit: int = Query(default=100
 
 
 @app.post("/api/run_crew")
-def run_crew(request: CrewRequest, background_tasks: BackgroundTasks) -> dict[str, str]:
+def run_crew(request: CrewRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
     machine_id = request.machine_id.strip()
     if not machine_id:
         raise HTTPException(status_code=400, detail="machine_id is required")
-    if not NetworkEquipment.objects.filter(machine_id=machine_id).exists():
-        raise HTTPException(status_code=404, detail=f"Unknown machine '{machine_id}'")
-    start_log = AgentLog.objects.create(
-        agent_name="SYSTEM", action_type="ASSESSMENT_RUN", machine_id=machine_id,
-        status="STARTED", risk_score=0.0, recommendation="Assessment workflow started",
-        details={"workflow": "sensor -> logistics -> contingency"},
-    )
-    background_tasks.add_task(_run_and_record, machine_id, start_log.pk)
-    return {"status": "started", "machine_id": machine_id, "run_id": str(start_log.pk)}
+    try:
+        run = create_run(machine_id, request.mode)
+    except Conflict as exc:
+        if exc.active_run_id:
+            existing = AgentRun.objects.get(run_id=exc.active_run_id)
+            return {"ok": True, "data": _run_payload(existing), "meta": {"existing": True}}
+        raise HTTPException(status_code=409, detail=str(exc))
+    except NotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    background_tasks.add_task(execute_agent_run, str(run.run_id))
+    return {"ok": True, "data": _run_payload(run), "meta": {"existing": False}}
+
+
+def _run_payload(run: AgentRun) -> dict[str, Any]:
+    return {"run_id": str(run.run_id), "machine_id": run.machine_id, "status": run.status,
+            "mode": run.mode, "started_at": run.started_at.isoformat() if run.started_at else None,
+            "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+            "error_code": run.error_code, "error_message": run.error_message, "result": run.result}
+
+
+@app.get("/api/runs/{run_id}")
+def run_detail(run_id: str) -> dict[str, Any]:
+    try:
+        run = AgentRun.objects.get(run_id=run_id)
+    except (AgentRun.DoesNotExist, ValueError):
+        raise HTTPException(status_code=404, detail="Unknown run")
+    return {"ok": True, "data": _run_payload(run), "steps": [
+        {"sequence": step.sequence, "agent_name": step.agent_name, "task": step.task,
+         "tool_name": step.tool_name, "status": step.status, "started_at": step.started_at.isoformat(),
+         "finished_at": step.finished_at.isoformat() if step.finished_at else None,
+         "input_summary": step.input_summary, "output_summary": step.output_summary, "error": step.error}
+        for step in run.steps.all()
+    ]}
 
 
 @app.get("/api/logs")

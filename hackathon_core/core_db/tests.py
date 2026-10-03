@@ -6,10 +6,11 @@ from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase
 
-from core_db.models import HospitalNetworkNode, NetworkEquipment, SensorReading
+from core_db.models import AgentLog, AgentRun, HospitalNetworkNode, NetworkEquipment, SensorReading
 from core_db.services.errors import Conflict, NotFound, ValidationFailed
 from core_db.services.registry import list_machines
 from core_db.services.telemetry import connection_status, ingest_reading
+from core_db.services.runs import create_run
 
 
 class RegistryCommandTests(TestCase):
@@ -139,5 +140,33 @@ class ServiceLayerTests(TestCase):
         with self.assertRaises(Conflict):
             ingest_reading("SERVICE-01", 1, 40, 3)
         self.assertEqual(list_machines(page=1, page_size=1)["total"], 1)
+
+
+class AgentRunTrackingTests(TestCase):
+    def setUp(self) -> None:
+        node = HospitalNetworkNode.objects.create(
+            hospital_id="RUN-HOME", name="Run Home", latitude=19.0, longitude=73.0, is_home=True
+        )
+        self.machine = NetworkEquipment.objects.create(
+            node=node, machine_id="RUN-01", machine_type="ventilator", is_active=True
+        )
+
+    def test_agent_log_is_append_only(self) -> None:
+        row = AgentLog.objects.create(
+            machine_id=self.machine.machine_id, status="STARTED", risk_score=0,
+            recommendation="started"
+        )
+        row.status = "CHANGED"
+        with self.assertRaises(RuntimeError):
+            row.save()
+        with self.assertRaises(RuntimeError):
+            row.delete()
+        self.assertEqual(AgentLog.objects.get(pk=row.pk).status, "STARTED")
+
+    def test_second_active_run_returns_conflict_with_existing_id(self) -> None:
+        first = create_run(self.machine.machine_id, "deterministic")
+        with self.assertRaises(Conflict) as caught:
+            create_run(self.machine.machine_id, "deterministic")
+        self.assertEqual(caught.exception.active_run_id, str(first.run_id))
 
 # Create your tests here.
