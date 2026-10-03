@@ -50,6 +50,7 @@ media
 # dotenv
 .env
 .env.*
+!.env.example
 
 # IDEs
 .idea/

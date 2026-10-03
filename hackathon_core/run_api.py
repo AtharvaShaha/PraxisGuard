@@ -23,6 +23,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "hackathon_core.hackathon_core.s
 import django
 
 django.setup()
+from django.conf import settings  # noqa: E402
 
 from core_db.models import (  # noqa: E402
     AgentLog,
@@ -37,7 +38,13 @@ from core_db.models import (  # noqa: E402
 from hackathon_core.agents.crew import run_crew_sync  # noqa: E402
 
 app = FastAPI(title="PraxisGuard API", version="1.0")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.PRAXIS_CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class CrewRequest(BaseModel):

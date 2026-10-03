@@ -1,33 +1,43 @@
-"""
-Django settings for hackathon_core project.
-Configured for PraxisGuard Hybrid Architecture.
+"""Django settings for PraxisGuard.
+
+All deployment configuration is supplied through environment variables. A local
+SQLite database is used only when DATABASE_URL is absent.
 """
 
-from pathlib import Path
+import json
+import logging
 import os
+from pathlib import Path
+
 import dj_database_url
 from dotenv import load_dotenv
+from django.core.exceptions import ImproperlyConfigured
 
-# Build paths inside the project like this: BASE_DIR / 'subdir'.
+logger = logging.getLogger(__name__)
+
 BASE_DIR = Path(__file__).resolve().parent.parent
-
-# Load environment variables from .env in BASE_DIR or workspace root
 load_dotenv(BASE_DIR / ".env")
 load_dotenv(BASE_DIR.parent / ".env")
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = os.getenv(
-    "SECRET_KEY",
-    "django-insecure-1ea#x%g71twvd@(^5^p(faflj7#9ic9w3qg26e9w%0(+vc*yp7",
-)
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.getenv("DEBUG", "True").lower() in ("true", "1", "t")
-
-ALLOWED_HOSTS = ["*"]
+def _csv_setting(name: str, default: str = "") -> list[str]:
+    return [item.strip() for item in os.getenv(name, default).split(",") if item.strip()]
 
 
-# Application definition
+def _bool_setting(name: str, default: bool = False) -> bool:
+    return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
+
+
+DEBUG = _bool_setting("DJANGO_DEBUG", False)
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "").strip()
+if not SECRET_KEY and not DEBUG:
+    raise ImproperlyConfigured("DJANGO_SECRET_KEY is required when DJANGO_DEBUG=false")
+if not SECRET_KEY:
+    SECRET_KEY = "django-insecure-local-development-only"
+
+ALLOWED_HOSTS = _csv_setting("ALLOWED_HOSTS", "localhost,127.0.0.1")
+CSRF_TRUSTED_ORIGINS = _csv_setting("PRAXIS_CORS_ORIGINS")
+PRAXIS_CORS_ORIGINS = CSRF_TRUSTED_ORIGINS
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -36,7 +46,6 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
-    # PraxisGuard database app
     "core_db",
 ]
 
@@ -51,89 +60,58 @@ MIDDLEWARE = [
 ]
 
 ROOT_URLCONF = "hackathon_core.urls"
-
-TEMPLATES = [
-    {
-        "BACKEND": "django.template.backends.django.DjangoTemplates",
-        "DIRS": [],
-        "APP_DIRS": True,
-        "OPTIONS": {
-            "context_processors": [
-                "django.template.context_processors.request",
-                "django.contrib.auth.context_processors.auth",
-                "django.contrib.messages.context_processors.messages",
-            ],
-        },
-    },
-]
-
+TEMPLATES = [{
+    "BACKEND": "django.template.backends.django.DjangoTemplates",
+    "DIRS": [],
+    "APP_DIRS": True,
+    "OPTIONS": {"context_processors": [
+        "django.template.context_processors.request",
+        "django.contrib.auth.context_processors.auth",
+        "django.contrib.messages.context_processors.messages",
+    ]},
+}]
 WSGI_APPLICATION = "hackathon_core.wsgi.application"
 
-
-# Database
-# Reads DATABASE_URL from .env (Supabase / NeonDB)
-# Falls back to local SQLite if DATABASE_URL is not set
-DATABASE_URL = os.getenv("DATABASE_URL")
-
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 if DATABASE_URL:
-    DATABASES = {
-        "default": dj_database_url.parse(
-            DATABASE_URL,
-            conn_max_age=600,
-            conn_health_checks=True,
-            ssl_require=True,
-        )
-    }
+    DATABASES = {"default": dj_database_url.parse(
+        DATABASE_URL,
+        conn_max_age=600,
+        conn_health_checks=True,
+        ssl_require=DATABASE_URL.lower().startswith(("postgres://", "postgresql://")),
+    )}
 else:
-    # Fallback to the hardcoded connection or SQLite
-    DATABASES = {
-        "default": {
-            "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
-        }
-    }
+    SQLITE_PATH = BASE_DIR / "db.sqlite3"
+    logger.warning("DATABASE_URL is absent; using SQLite fallback at %s", SQLITE_PATH)
+    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": SQLITE_PATH}}
 
-
-# Password validation
 AUTH_PASSWORD_VALIDATORS = [
-    {
-        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator",
-    },
-    {
-        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator",
-    },
-    {
-        "NAME": "django.contrib.auth.password_validation.CommonPasswordValidator",
-    },
-    {
-        "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator",
-    },
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
-
-# Internationalization
 LANGUAGE_CODE = "en-us"
 TIME_ZONE = "UTC"
 USE_I18N = True
 USE_TZ = True
-
-
-# Static files (CSS, JavaScript, Images)
 STATIC_URL = "static/"
-
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-
-# --------------------------------------------------------------------------- #
-# PraxisGuard Domain Configuration (Required by tools.py & mock_services.py)
-# --------------------------------------------------------------------------- #
-PRAXIS_HOME_HOSPITAL_ID = "MH-HOME"
-PRAXIS_DEFAULT_MACHINE_MODEL = "VentPro-V500"
-LIVE_SENSOR_CSV = BASE_DIR.parent / "live_sensor_stream.csv"
-
-# Custom sensor thresholds: (normal_value, critical_value)
-PRAXIS_THRESHOLDS = {
+PRAXIS_HOME_HOSPITAL_ID = os.getenv("PRAXIS_HOME_HOSPITAL_ID", "MH-HOME")
+PRAXIS_DEFAULT_MACHINE_MODEL = os.getenv("PRAXIS_DEFAULT_MACHINE_MODEL", "VentPro-V500")
+LIVE_SENSOR_CSV = Path(os.getenv("LIVE_SENSOR_CSV", str(BASE_DIR.parent / "live_sensor_stream.csv")))
+_thresholds = os.getenv("PRAXIS_THRESHOLDS", "").strip()
+PRAXIS_THRESHOLDS = json.loads(_thresholds) if _thresholds else {
     "vibration_mm_s": (2.0, 7.1),
     "temperature_c": (40.0, 75.0),
     "pressure_kpa": (2.5, 5.0),
 }
+STALE_AFTER_SECONDS = int(os.getenv("STALE_AFTER_SECONDS", "120"))
+PRAXIS_DEMO_MODE = _bool_setting("PRAXIS_DEMO_MODE", True)
+PRAXIS_ALLOW_SELF_APPROVE = _bool_setting("PRAXIS_ALLOW_SELF_APPROVE", False)
+PRAXIS_AUTH_SECRET = os.getenv("PRAXIS_AUTH_SECRET", "")
+PRAXIS_RUN_TIMEOUT_S = int(os.getenv("PRAXIS_RUN_TIMEOUT_S", "120"))
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "")
