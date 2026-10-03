@@ -327,3 +327,54 @@ class MaintenanceTicket(models.Model):
 
     def __str__(self) -> str:
         return f"{self.ticket_id} {self.machine_id} [{self.status}]"
+
+
+class ProposedActionStatus(models.TextChoices):
+    PENDING = "PENDING", "Pending"
+    APPROVED = "APPROVED", "Approved"
+    REJECTED = "REJECTED", "Rejected"
+    EXECUTED = "EXECUTED", "Executed"
+    FAILED = "FAILED", "Failed"
+    EXPIRED = "EXPIRED", "Expired"
+
+
+class ProposedActionType(models.TextChoices):
+    ORDER_PART = "ORDER_PART", "Order part"
+    BOOK_TECHNICIAN = "BOOK_TECHNICIAN", "Book technician"
+    NEGOTIATE_PATIENT_SLOT = "NEGOTIATE_PATIENT_SLOT", "Negotiate patient slot"
+    RESERVE_BACKUP = "RESERVE_BACKUP", "Reserve backup"
+    DISPATCH_COURIER = "DISPATCH_COURIER", "Dispatch courier"
+    SCHEDULE_STERILIZATION = "SCHEDULE_STERILIZATION", "Schedule sterilization"
+    SEND_ALERT = "SEND_ALERT", "Send alert"
+
+
+class ProposedAction(models.Model):
+    """A durable, idempotent approval envelope for one state-changing action."""
+
+    machine_id = models.CharField(max_length=100, blank=True, default="", db_index=True)
+    action_type = models.CharField(max_length=32, choices=ProposedActionType.choices)
+    params = models.JSONField(default=dict)
+    status = models.CharField(
+        max_length=9, choices=ProposedActionStatus.choices,
+        default=ProposedActionStatus.PENDING,
+    )
+    idempotency_key = models.CharField(max_length=64, unique=True)
+    is_simulated = models.BooleanField(default=True)
+    decided_by = models.ForeignKey(
+        "auth.User", null=True, blank=True, on_delete=models.PROTECT, related_name="decided_actions"
+    )
+    decided_at = models.DateTimeField(null=True, blank=True)
+    reject_reason = models.TextField(blank=True, default="")
+    result = models.JSONField(default=dict, blank=True)
+    error = models.TextField(blank=True, default="")
+    expires_at = models.DateTimeField(db_index=True)
+    run = models.ForeignKey(
+        "AgentRun", null=True, blank=True, on_delete=models.PROTECT, related_name="proposed_actions"
+    )
+    ticket = models.ForeignKey(
+        MaintenanceTicket, null=True, blank=True, on_delete=models.PROTECT, related_name="proposed_actions"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]

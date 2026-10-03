@@ -8,10 +8,11 @@ from functools import wraps
 from typing import Any, Callable, TypeVar
 
 from django.utils import timezone
-from core_db.models import AgentLog, AgentName, Severity
+from core_db.models import AgentLog, AgentName, AgentRun, Severity
 from core_db.services import Conflict, DependencyUnavailable, NotFound, ValidationFailed
 from core_db.services import audit, maintenance, network, registry, risk, telemetry
 from core_db.services.errors import ServiceError
+from core_db.services.approval import propose_action
 from core_db.services.runs import RunContext
 try:
     from crewai.tools import tool
@@ -87,7 +88,23 @@ def _log(agent: str, action: str, machine_id: str, status: str, risk_score: floa
 
 
 def _propose(action: str, details: dict[str, Any]) -> str:
-    return _json({"ok": True, "proposed_action": action, "simulated": True, **details})
+    action_types = {
+        "order_replacement_part": "ORDER_PART",
+        "schedule_certified_technician": "BOOK_TECHNICIAN",
+        "negotiate_patient_slot": "NEGOTIATE_PATIENT_SLOT",
+        "reserve_backup_equipment": "RESERVE_BACKUP",
+        "dispatch_medical_courier": "DISPATCH_COURIER",
+        "schedule_rapid_sterilization_protocol": "SCHEDULE_STERILIZATION",
+        "send_charge_nurse_alert": "SEND_ALERT",
+    }
+    machine_id = str(details.get("machine_id", ""))
+    row = propose_action(
+        action_types[action], details, machine_id=machine_id,
+        run=AgentRun.objects.filter(run_id=_run_context.get().run_id).first()
+        if _run_context.get() else None,
+    )
+    return _json({"ok": True, "proposed_action": action, "proposal_id": row.pk,
+                  "status": row.status, "simulated": row.is_simulated})
 
 
 @tool("read_sensor_window")
@@ -127,28 +144,22 @@ def check_parts_inventory(machine_model: str, part_sku: str) -> str:
 @_safe
 def order_replacement_part(part_sku: str, supplier_id: str, machine_id: str = "", quantity: int = 1) -> str:
     """Order a replacement part through the maintenance service."""
-    if _run_context.get():
-        return _propose("order_replacement_part", {"part_sku": part_sku, "supplier_id": supplier_id,
-                                                   "machine_id": machine_id, "quantity": quantity})
-    return _json(maintenance.order_replacement_part(part_sku, supplier_id, machine_id, quantity))
+    return _propose("order_replacement_part", {"part_sku": part_sku, "supplier_id": supplier_id,
+                                               "machine_id": machine_id, "quantity": quantity})
 
 
 @tool("schedule_certified_technician")
 @_safe
 def schedule_certified_technician(machine_id: str, urgency_level: str) -> str:
     """Schedule a certified technician."""
-    if _run_context.get():
-        return _propose("schedule_certified_technician", {"machine_id": machine_id, "urgency_level": urgency_level})
-    return _json(maintenance.schedule_certified_technician(machine_id, urgency_level))
+    return _propose("schedule_certified_technician", {"machine_id": machine_id, "urgency_level": urgency_level})
 
 
 @tool("negotiate_patient_slot")
 @_safe
 def negotiate_patient_slot(ward_id: str, bed_id: str, machine_id: str = "") -> str:
     """Schedule a simulated low-census downtime window."""
-    if _run_context.get():
-        return _propose("negotiate_patient_slot", {"ward_id": ward_id, "bed_id": bed_id, "machine_id": machine_id})
-    return _json(maintenance.negotiate_patient_slot(ward_id, bed_id, machine_id))
+    return _propose("negotiate_patient_slot", {"ward_id": ward_id, "bed_id": bed_id, "machine_id": machine_id})
 
 
 @tool("commit_agent_decision")
@@ -178,28 +189,22 @@ def query_affiliated_hospitals_api(machine_type: str, geo_radius_km: float = 50.
 @_safe
 def reserve_backup_equipment(hospital_id: str, machine_id: str, for_machine_id: str = "") -> str:
     """Reserve available certified backup equipment."""
-    if _run_context.get():
-        return _propose("reserve_backup_equipment", {"hospital_id": hospital_id, "machine_id": machine_id,
-                                                     "for_machine_id": for_machine_id})
-    return _json(network.reserve_backup(hospital_id, machine_id, for_machine_id))
+    return _propose("reserve_backup_equipment", {"hospital_id": hospital_id, "machine_id": machine_id,
+                                                 "for_machine_id": for_machine_id})
 
 
 @tool("dispatch_medical_courier")
 @_safe
 def dispatch_medical_courier(origin: str, destination: str, priority: str = "EMERGENCY") -> str:
     """Dispatch a simulated medical courier."""
-    if _run_context.get():
-        return _propose("dispatch_medical_courier", {"origin": origin, "destination": destination, "priority": priority})
-    return _json(network.dispatch_courier(origin, destination, priority))
+    return _propose("dispatch_medical_courier", {"origin": origin, "destination": destination, "priority": priority})
 
 
 @tool("schedule_rapid_sterilization_protocol")
 @_safe
 def schedule_rapid_sterilization_protocol(machine_id: str) -> str:
     """Schedule a simulated sterilization protocol."""
-    if _run_context.get():
-        return _propose("schedule_rapid_sterilization_protocol", {"machine_id": machine_id})
-    return _json(network.schedule_sterilization(machine_id))
+    return _propose("schedule_rapid_sterilization_protocol", {"machine_id": machine_id})
 
 
 @tool("send_charge_nurse_alert")
@@ -208,8 +213,10 @@ def send_charge_nurse_alert(machine_id: str, severity: str, message: str, channe
     """Send a simulated charge-nurse alert."""
     if severity.strip().upper() not in Severity.values:
         raise ValidationFailed(f"severity must be one of {list(Severity.values)}")
-    return _json({"ok": True, "simulated": True, "machine_id": machine_id, "severity": severity.strip().upper(),
-                  "message": message, "channels": [c.strip() for c in channels.split(",") if c.strip()]})
+    return _propose("send_charge_nurse_alert", {
+        "machine_id": machine_id, "severity": severity.strip().upper(), "message": message,
+        "channels": [c.strip() for c in channels.split(",") if c.strip()],
+    })
 
 
 SENSOR_TOOLS = [read_sensor_window, calculate_failure_probability]

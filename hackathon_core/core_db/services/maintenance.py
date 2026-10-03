@@ -12,6 +12,7 @@ from core_db.models import AgentLog, AgentName, MaintenanceTicket, PartOrder, Sp
 from agents import mock_services as ext
 
 from .errors import Conflict, NotFound, ValidationFailed
+from .approval import ApprovalContext, require_active_context
 
 URGENCY_SLA_HOURS = {"ROUTINE": 48, "URGENT": 24, "CRITICAL": 6}
 
@@ -40,7 +41,9 @@ def check_parts_inventory(machine_model: str, part_sku: str) -> dict[str, Any]:
             "action_hint": "USE_STOCK" if part.quantity_on_hand > 0 else "ORDER"}
 
 
-def order_replacement_part(part_sku: str, supplier_id: str, machine_id: str = "", quantity: int = 1) -> dict[str, Any]:
+def order_replacement_part(part_sku: str, supplier_id: str, machine_id: str = "", quantity: int = 1,
+                           *, approval_context: ApprovalContext) -> dict[str, Any]:
+    require_active_context(approval_context)
     if quantity < 1:
         raise ValidationFailed("quantity must be >= 1")
     if machine_id:
@@ -59,11 +62,14 @@ def order_replacement_part(part_sku: str, supplier_id: str, machine_id: str = ""
             ticket = _ticket(machine_id)
             ticket.part_order = order
             ticket.save(update_fields=["part_order", "updated_at"])
-    return {"ok": True, "duplicate": False, "order_id": order.order_id, "supplier_id": quote.supplier_id,
+    return {"ok": True, "duplicate": False, "provider": "simulated-supplier",
+            "order_id": order.order_id, "supplier_id": quote.supplier_id,
             "unit_cost": quote.unit_cost, "lead_time_hours": quote.lead_time_hours, "eta": quote.eta}
 
 
-def schedule_certified_technician(machine_id: str, urgency_level: str) -> dict[str, Any]:
+def schedule_certified_technician(machine_id: str, urgency_level: str, *,
+                                  approval_context: ApprovalContext) -> dict[str, Any]:
+    require_active_context(approval_context)
     urgency = urgency_level.strip().upper()
     if urgency not in URGENCY_SLA_HOURS:
         raise ValidationFailed(f"urgency_level must be one of {sorted(URGENCY_SLA_HOURS)}")
@@ -82,13 +88,15 @@ def schedule_certified_technician(machine_id: str, urgency_level: str) -> dict[s
             ticket = _ticket(machine_id)
             ticket.technician_slot = slot
             ticket.save(update_fields=["technician_slot", "updated_at"])
-        return {"ok": True, "technician_id": slot.technician_id, "technician_name": slot.technician_name,
+        return {"ok": True, "provider": "internal-technician-scheduler", "technician_id": slot.technician_id, "technician_name": slot.technician_name,
                 "slot_start": slot.slot_start, "slot_end": slot.slot_end, "ticket_id": ticket.ticket_id,
                 "urgency": urgency, "within_sla": slot.slot_start <= deadline}
     return {"ok": False, "error": f"No free technician certified for '{model}'", "retryable": False}
 
 
-def negotiate_patient_slot(ward_id: str, bed_id: str, machine_id: str = "") -> dict[str, Any]:
+def negotiate_patient_slot(ward_id: str, bed_id: str, machine_id: str = "",
+                           *, approval_context: ApprovalContext) -> dict[str, Any]:
+    require_active_context(approval_context)
     ticket = _ticket(machine_id) if machine_id else None
     target = ticket.technician_slot.slot_start if ticket and ticket.technician_slot else None
     slot = ext.find_low_census_window(ward_id, bed_id, target)
@@ -96,7 +104,7 @@ def negotiate_patient_slot(ward_id: str, bed_id: str, machine_id: str = "") -> d
         ticket.ward_id, ticket.bed_id = ward_id, bed_id
         ticket.patient_window_start, ticket.patient_window_end = slot.window_start, slot.window_end
         ticket.save(update_fields=["ward_id", "bed_id", "patient_window_start", "patient_window_end", "updated_at"])
-    return {"ok": True, "window_start": slot.window_start, "window_end": slot.window_end,
+    return {"ok": True, "provider": "simulated-patient-scheduling", "window_start": slot.window_start, "window_end": slot.window_end,
             "expected_patients_displaced": slot.expected_patients_displaced, "swing_bed_id": slot.swing_bed_id}
 
 

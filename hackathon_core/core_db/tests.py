@@ -1,12 +1,21 @@
 import json
+import ast
+from datetime import timedelta
 from io import StringIO
+from concurrent.futures import ThreadPoolExecutor
+from unittest import skipUnless
 
+from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.db import connection
+from django.db import connection, close_old_connections
 from django.db.migrations.executor import MigrationExecutor
 from django.test import TestCase, TransactionTestCase
+from django.utils import timezone
 
-from core_db.models import AgentLog, AgentRun, HospitalNetworkNode, NetworkEquipment, SensorReading
+from core_db.models import (
+    AgentLog, AgentRun, HospitalNetworkNode, NetworkEquipment, SensorReading,
+    ProposedAction, ProposedActionStatus, TechnicianSchedule, MaintenanceTicket,
+)
 from core_db.services.errors import Conflict, NotFound, ValidationFailed
 from core_db.services.registry import list_machines
 from core_db.services.telemetry import connection_status, ingest_reading
@@ -72,8 +81,8 @@ class RegistryMigrationTests(TestCase):
                 hospital_id="HOME-TEST", machine_id="HOME-02", for_machine_id="FAIL-01"
             )
         )
-        self.assertFalse(response["ok"])
-        self.assertIn("home fleet", response["error"])
+        self.assertTrue(response["ok"])
+        self.assertEqual(response["status"], ProposedActionStatus.PENDING)
 
     def home_node(self) -> HospitalNetworkNode:
         return HospitalNetworkNode.objects.create(
@@ -168,5 +177,98 @@ class AgentRunTrackingTests(TestCase):
         with self.assertRaises(Conflict) as caught:
             create_run(self.machine.machine_id, "deterministic")
         self.assertEqual(caught.exception.active_run_id, str(first.run_id))
+
+
+class ApprovalGateTests(TestCase):
+    def setUp(self) -> None:
+        self.user = get_user_model().objects.create_user(username="approver")
+        self.node = HospitalNetworkNode.objects.create(
+            hospital_id="APPROVAL-HOME", name="Approval Home", latitude=19, longitude=73, is_home=True
+        )
+        self.machine = NetworkEquipment.objects.create(
+            node=self.node, machine_id="APPROVAL-01", machine_type="ventilator",
+            model_name="VentPro-V500", category="ventilator",
+        )
+
+    def test_direct_mutation_requires_context(self) -> None:
+        from core_db.services.maintenance import order_replacement_part
+        with self.assertRaises(TypeError):
+            order_replacement_part("P-1", "SUP-MEDPARTS")
+
+    def test_dedupe_and_double_approve_execute_once(self) -> None:
+        from core_db.services.approval import approve_action, propose_action
+        first = propose_action("ORDER_PART", {"part_sku": "P-1", "supplier_id": "SUP-MEDPARTS",
+                                              "machine_id": self.machine.machine_id, "quantity": 1},
+                               machine_id=self.machine.machine_id)
+        second = propose_action("ORDER_PART", {"quantity": 1, "supplier_id": "SUP-MEDPARTS",
+                                               "machine_id": self.machine.machine_id, "part_sku": "P-1"},
+                                machine_id=self.machine.machine_id)
+        self.assertEqual(first.pk, second.pk)
+        approve_action(first.pk, self.user)
+        self.assertEqual(ProposedAction.objects.get(pk=first.pk).status, ProposedActionStatus.EXECUTED)
+        with self.assertRaises(Conflict):
+            approve_action(first.pk, self.user)
+
+    def test_reject_expiry_and_slot_taken_failures(self) -> None:
+        from core_db.services.approval import approve_action, propose_action, reject_action
+        rejected = propose_action("SEND_ALERT", {"machine_id": self.machine.machine_id},
+                                  machine_id=self.machine.machine_id)
+        reject_action(rejected.pk, self.user, "not needed")
+        with self.assertRaises(Conflict):
+            approve_action(rejected.pk, self.user)
+
+        expired = propose_action("SEND_ALERT", {"machine_id": "OTHER"}, machine_id="OTHER")
+        ProposedAction.objects.filter(pk=expired.pk).update(expires_at=timezone.now() - timedelta(seconds=1))
+        with self.assertRaises(Conflict):
+            approve_action(expired.pk, self.user)
+        self.assertEqual(ProposedAction.objects.get(pk=expired.pk).status, ProposedActionStatus.EXPIRED)
+
+        slot = TechnicianSchedule.objects.create(
+            technician_id="TECH-1", technician_name="Tech", certifications=["VentPro-V500"],
+            slot_start=timezone.now() + timedelta(hours=1), slot_end=timezone.now() + timedelta(hours=2),
+        )
+        proposal = propose_action("BOOK_TECHNICIAN", {
+            "machine_id": self.machine.machine_id, "urgency_level": "URGENT",
+        }, machine_id=self.machine.machine_id)
+        TechnicianSchedule.objects.filter(pk=slot.pk).update(is_booked=True)
+        approve_action(proposal.pk, self.user)
+        self.assertEqual(ProposedAction.objects.get(pk=proposal.pk).status, ProposedActionStatus.FAILED)
+        self.assertFalse(MaintenanceTicket.objects.filter(machine_id=self.machine.machine_id).exists())
+
+    def test_tools_do_not_import_mutating_functions(self) -> None:
+        import agents.tools as tools
+        tree = ast.parse(open(tools.__file__, encoding="utf-8").read())
+        forbidden = {"order_replacement_part", "schedule_certified_technician", "negotiate_patient_slot",
+                     "reserve_backup", "dispatch_courier", "schedule_sterilization"}
+        imported = {alias.name.rsplit(".", 1)[-1] for node in ast.walk(tree)
+                    if isinstance(node, (ast.Import, ast.ImportFrom))
+                    for alias in node.names}
+        self.assertFalse(forbidden & imported)
+
+
+@skipUnless(connection.vendor == "postgresql", "Concurrent row-lock test requires PostgreSQL")
+class ApprovalConcurrencyTests(TransactionTestCase):
+    reset_sequences = True
+
+    def test_concurrent_approve_executes_once(self) -> None:
+        from core_db.services.approval import approve_action, propose_action
+        user = get_user_model().objects.create_user(username="concurrent-approver")
+        action = propose_action("SEND_ALERT", {"machine_id": "CONCURRENT"})
+
+        def approve() -> str:
+            close_old_connections()
+            try:
+                approve_action(action.pk, user)
+                return "executed"
+            except Conflict:
+                return "conflict"
+            finally:
+                close_old_connections()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda _: approve(), range(2)))
+        self.assertEqual(outcomes.count("executed"), 1)
+        self.assertEqual(outcomes.count("conflict"), 1)
+        self.assertEqual(ProposedAction.objects.get(pk=action.pk).status, ProposedActionStatus.EXECUTED)
 
 # Create your tests here.
