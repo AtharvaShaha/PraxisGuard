@@ -41,8 +41,8 @@ class HospitalNetworkNodeAdmin(admin.ModelAdmin):
 
 @admin.register(NetworkEquipment)
 class NetworkEquipmentAdmin(admin.ModelAdmin):
-    list_display = ('machine_id', 'machine_type', 'model_name', 'node', 'status', 'is_certified')
-    list_filter = ('status', 'machine_type', 'is_certified')
+    list_display = ('machine_id', 'machine_type', 'category', 'ward_id', 'node', 'status', 'is_active', 'is_certified')
+    list_filter = ('status', 'machine_type', 'category', 'is_active', 'is_certified', 'registered_source')
 
 
 @admin.register(SparePartInventory)

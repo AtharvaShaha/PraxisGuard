@@ -105,6 +105,18 @@ class HospitalNetworkNode(models.Model):
 
 
 class NetworkEquipment(models.Model):
+    class Category(models.TextChoices):
+        VENTILATOR = "ventilator", "Ventilator"
+        IMAGING = "imaging", "Imaging"
+        INFUSION_PUMP = "infusion_pump", "Infusion pump"
+        PATIENT_MONITOR = "patient_monitor", "Patient monitor"
+        OTHER = "other", "Other"
+
+    class RegisteredSource(models.TextChoices):
+        SEED = "seed", "Seed"
+        BACKFILL = "backfill", "Backfill"
+        MANUAL = "manual", "Manual"
+
     class Status(models.TextChoices):
         AVAILABLE = "AVAILABLE", "Available"
         IN_USE = "IN_USE", "In use"
@@ -119,9 +131,24 @@ class NetworkEquipment(models.Model):
     model_name = models.CharField(max_length=100, blank=True, default="")
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.AVAILABLE)
     is_certified = models.BooleanField(default=True)
+    category = models.CharField(
+        max_length=20, choices=Category.choices, blank=True, default=""
+    )
+    ward_id = models.CharField(max_length=50, blank=True, default="")
+    is_active = models.BooleanField(default=True, db_index=True)
+    registered_source = models.CharField(
+        max_length=10, choices=RegisteredSource.choices, default=RegisteredSource.MANUAL
+    )
     last_sterilized_at = models.DateTimeField(null=True, blank=True)
     reserved_for = models.CharField(max_length=100, blank=True, default="")
     reserved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["node", "machine_type"]),
+            models.Index(fields=["machine_type", "status"]),
+            models.Index(fields=["is_active"]),
+        ]
 
     def __str__(self) -> str:
         return f"{self.machine_id} @ {self.node.hospital_id} [{self.status}]"

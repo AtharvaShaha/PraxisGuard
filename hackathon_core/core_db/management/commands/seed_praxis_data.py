@@ -35,16 +35,23 @@ HOSPITALS: List[Dict[str, Any]] = [
      "longitude": 72.8570, "api_status": "OFFLINE"},
 ]
 
-# (hospital_id, machine_id, status, is_certified)
-EQUIPMENT: List[Tuple[str, str, str, bool]] = [
-    ("MH-HOME", "VENT-ICU-01", "IN_USE", True),
-    ("MH-NORTH", "VENT-N-01", "AVAILABLE", True),
-    ("MH-NORTH", "VENT-N-02", "IN_USE", True),
-    ("MH-EAST", "VENT-E-01", "AVAILABLE", True),
-    ("MH-SOUTH", "VENT-S-01", "AVAILABLE", True),
-    ("MH-SOUTH", "VENT-S-02", "AVAILABLE", False),  # uncertified: must be skipped
-    ("MH-FAR", "VENT-F-01", "AVAILABLE", True),
-    ("MH-OFFLINE", "VENT-X-01", "AVAILABLE", True),  # API offline: must be skipped
+# (hospital_id, machine_id, status, is_certified, category, ward_id)
+EQUIPMENT: List[Tuple[str, str, str, bool, str, str]] = [
+    ("MH-HOME", "VENT-ICU-01", "IN_USE", True, "ventilator", "ICU-A"),
+    ("MH-HOME", "VENT-ICU-02", "AVAILABLE", True, "ventilator", "ICU-B"),
+    ("MH-HOME", "IMG-RAD-01", "AVAILABLE", True, "imaging", "RAD-A"),
+    ("MH-HOME", "IMG-RAD-02", "AVAILABLE", True, "imaging", "RAD-B"),
+    ("MH-HOME", "INF-ICU-01", "AVAILABLE", True, "infusion_pump", "ICU-A"),
+    ("MH-HOME", "INF-WARD-01", "AVAILABLE", True, "infusion_pump", "WARD-A"),
+    ("MH-HOME", "MON-ICU-01", "AVAILABLE", True, "patient_monitor", "ICU-B"),
+    ("MH-HOME", "MON-WARD-01", "AVAILABLE", True, "patient_monitor", "WARD-A"),
+    ("MH-NORTH", "VENT-N-01", "AVAILABLE", True, "ventilator", ""),
+    ("MH-NORTH", "VENT-N-02", "IN_USE", True, "ventilator", ""),
+    ("MH-EAST", "VENT-E-01", "AVAILABLE", True, "ventilator", ""),
+    ("MH-SOUTH", "VENT-S-01", "AVAILABLE", True, "ventilator", ""),
+    ("MH-SOUTH", "VENT-S-02", "AVAILABLE", False, "ventilator", ""),  # uncertified: must be skipped
+    ("MH-FAR", "VENT-F-01", "AVAILABLE", True, "ventilator", ""),
+    ("MH-OFFLINE", "VENT-X-01", "AVAILABLE", True, "ventilator", ""),  # API offline: must be skipped
 ]
 
 # (sku, name, qty, threshold, unit_cost, supplier)
@@ -86,11 +93,13 @@ class Command(BaseCommand):
                 hospital_id=hid, defaults={k: v for k, v in h.items() if k != "hospital_id"}
             )
 
-        for hid, mid, status, certified in EQUIPMENT:
+        for hid, mid, status, certified, category, ward_id in EQUIPMENT:
             NetworkEquipment.objects.update_or_create(
                 machine_id=mid,
-                defaults={"node": nodes[hid], "machine_type": "ventilator", "model_name": "VentPro-V500",
-                          "status": status, "is_certified": certified},
+                defaults={"node": nodes[hid], "machine_type": category, "model_name": "VentPro-V500",
+                          "status": status, "is_certified": certified, "category": category,
+                          "ward_id": ward_id, "is_active": True,
+                          "registered_source": NetworkEquipment.RegisteredSource.SEED},
             )
 
         for sku, name, qty, thr, cost, supplier in PARTS:

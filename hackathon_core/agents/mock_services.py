@@ -124,6 +124,8 @@ def search_network(machine_type: str, geo_radius_km: float) -> List[NetworkHit]:
                 machine_type__iexact=machine_type,
                 status=NetworkEquipment.Status.AVAILABLE,
                 is_certified=True,
+                is_active=True,
+                node__is_home=False,
             ).values_list("machine_id", flat=True)
         )
         if machines:

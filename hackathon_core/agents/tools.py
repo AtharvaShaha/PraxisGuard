@@ -551,6 +551,12 @@ def reserve_backup_equipment(hospital_id: str, machine_id: str, for_machine_id: 
         )
         if eq is None:
             raise ValueError(f"Machine '{machine_id}' not found at hospital '{hospital_id}'")
+        if eq.node.is_home:
+            return _json({"ok": False, "error": f"{machine_id} is part of the home fleet and cannot be reserved as backup",
+                          "retryable": False})
+        if not eq.is_active:
+            return _json({"ok": False, "error": f"{machine_id} is inactive",
+                          "retryable": False})
         if eq.status != NetworkEquipment.Status.AVAILABLE or not eq.is_certified:
             return _json({"ok": False, "error": f"{machine_id} is {eq.status} / certified={eq.is_certified}",
                           "retryable": False})
